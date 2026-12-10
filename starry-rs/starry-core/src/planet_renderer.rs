@@ -441,8 +441,8 @@ mod tests {
         let src: Vec<u8> = (0..16).flat_map(|_| [255u8, 0, 0, 255]).collect();
         let dst = box_filter_rgba(&src, 4, 2);
         assert_eq!(dst.len(), 16);
-        for px in dst.chunks_exact(4) {
-            assert_eq!(px, [255, 0, 0, 255]);
+        for px in dst.as_chunks::<4>().0 {
+            assert_eq!(*px, [255, 0, 0, 255]);
         }
     }
 

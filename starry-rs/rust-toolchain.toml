@@ -1,0 +1,6 @@
+# Pinned so CI can't silently rot when a new stable adds clippy lints
+# (that happened Jun → Dec 2026: `chunks_exact` → `as_chunks`).
+# Bump deliberately: edit `channel`, run fmt + clippy + test, commit.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

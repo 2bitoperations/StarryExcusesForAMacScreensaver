@@ -447,7 +447,7 @@ mod tests {
                     identity.name(),
                     diameter
                 );
-                for chunk in tex.chunks_exact(4) {
+                for chunk in tex.as_chunks::<4>().0 {
                     assert_eq!(
                         chunk[3],
                         255,
@@ -528,14 +528,18 @@ mod tests {
     #[test]
     fn saturn_texture_is_banded_not_flat() {
         let tex = create_planet_texture(PlanetIdentity::Saturn, 32);
-        let unique: std::collections::HashSet<[u8; 3]> =
-            tex.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
+        let unique: std::collections::HashSet<[u8; 3]> = tex
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
         assert!(
             unique.len() > 50,
             "saturn body should have band/noise variation, got {} unique RGB values",
             unique.len()
         );
-        for chunk in tex.chunks_exact(4) {
+        for chunk in tex.as_chunks::<4>().0 {
             assert_eq!(chunk[3], 255, "saturn body alpha must be opaque");
         }
     }
