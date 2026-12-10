@@ -711,3 +711,47 @@ fn create_layer_target(
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
 }
+
+/// Request an adapter. `compatible_surface` must be given when rendering
+/// to a window; offscreen callers pass `None`.
+pub async fn request_adapter(
+    instance: &wgpu::Instance,
+    power_preference: wgpu::PowerPreference,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference,
+            compatible_surface,
+            force_fallback_adapter: false,
+        })
+        .await
+}
+
+/// Create the device every renderer uses: downlevel-compatible limits,
+/// except texture sizes go up to whatever the adapter supports (plain
+/// `downlevel_defaults()` caps textures at 2048 px, which breaks on
+/// larger displays and in headless/bench runs above that size).
+///
+/// `Device` and `Queue` are cheap handles; clone them to share one device
+/// between several surfaces (e.g. one window per monitor).
+pub async fn request_device(
+    adapter: &wgpu::Adapter,
+    label: &str,
+) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    let info = adapter.get_info();
+    log::info!(
+        "wgpu adapter: {} (backend={:?}, type={:?})",
+        info.name,
+        info.backend,
+        info.device_type
+    );
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some(label),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        })
+        .await
+}

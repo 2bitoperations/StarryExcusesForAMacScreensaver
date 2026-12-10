@@ -85,14 +85,8 @@ fn request_adapter(backends: wgpu::Backends) -> Result<wgpu::Adapter, wgpu::Requ
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
     let instance = wgpu::Instance::new(desc.with_env());
-    instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            // The machine is idle behind a lock screen; don't wake a dGPU.
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        })
-        .block_on()
+    // The machine is idle behind a lock screen; don't wake a dGPU.
+    starry_core::gpu::request_adapter(&instance, wgpu::PowerPreference::LowPower, None).block_on()
 }
 
 /// The shared frame file; unlinked on drop if still present.
@@ -161,20 +155,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             request_adapter(wgpu::Backends::all())?
         }
     };
-    let info = adapter.get_info();
-    log::info!(
-        "adapter: {} (backend={:?}, type={:?})",
-        info.name,
-        info.backend,
-        info.device_type
-    );
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("starry-lock-feed device"),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            ..Default::default()
-        })
-        .block_on()?;
+    let (device, queue) =
+        starry_core::gpu::request_device(&adapter, "starry-lock-feed device").block_on()?;
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("lock-feed target"),
