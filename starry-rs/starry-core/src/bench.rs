@@ -114,7 +114,7 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("starry-rs bench device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })
         .await?;
