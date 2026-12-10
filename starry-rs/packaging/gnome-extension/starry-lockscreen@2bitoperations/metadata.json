@@ -1,0 +1,9 @@
+{
+  "uuid": "starry-lockscreen@2bitoperations",
+  "name": "Starry Night Lock Screen",
+  "description": "Replaces the blurred wallpaper behind the GNOME lock screen with the live Starry Night sky. GNOME's own clock and password prompt stay on top and keep handling authentication.",
+  "shell-version": ["48"],
+  "session-modes": ["user", "unlock-dialog"],
+  "url": "https://github.com/2bitoperations/StarryExcusesForAMacScreensaver",
+  "version": 1
+}

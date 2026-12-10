@@ -1928,8 +1928,11 @@ dependencies = [
  "env_logger",
  "log",
  "pollster",
+ "rand",
  "starry-core",
+ "toml",
  "wgpu",
+ "windows-sys 0.59.0",
  "winit",
 ]
 

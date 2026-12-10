@@ -401,12 +401,30 @@ fn cli_partial_from_matches(matches: &clap::ArgMatches) -> PartialConfig {
     }
 }
 
+/// The per-user config file location (whether or not it exists yet).
+///
+/// - Windows: `%APPDATA%\starry\config.toml`
+/// - elsewhere: `$XDG_CONFIG_HOME/starry/config.toml`, falling back to
+///   `$HOME/.config/starry/config.toml`
+///
+/// Public so the Windows screensaver's `/c` (configure) mode can create
+/// and open the same file the loader reads.
+pub fn user_config_path() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    }?;
+    Some(base.join("starry").join("config.toml"))
+}
+
 /// Discover which TOML config file to load.
 ///
 /// Priority (first hit wins): explicit `--config <path>` from the CLI
 /// (errors if missing — the user asked for it by name), then
-/// `$XDG_CONFIG_HOME/starry/config.toml` (or `$HOME/.config/starry/config.toml`
-/// if `XDG_CONFIG_HOME` is unset), then `./starry.toml` (current
+/// [`user_config_path`], then `./starry.toml` (current
 /// working directory). Auto-discovered paths silently fall through if
 /// they don't exist — zero noise for users who don't use TOML.
 ///
@@ -424,19 +442,10 @@ fn discover_config_path(cli_config: Option<&Path>) -> Result<Option<PathBuf>, St
         ));
     }
 
-    let xdg = std::env::var("XDG_CONFIG_HOME")
-        .ok()
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".config"))
-        });
-    if let Some(base) = xdg {
-        let p = base.join("starry").join("config.toml");
-        if p.exists() {
-            return Ok(Some(p));
-        }
+    if let Some(p) = user_config_path()
+        && p.exists()
+    {
+        return Ok(Some(p));
     }
 
     let cwd_path = PathBuf::from("./starry.toml");
