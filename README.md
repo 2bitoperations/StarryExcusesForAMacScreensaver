@@ -13,7 +13,7 @@ Each platform gets a thin native wrapper:
 
 | Platform | What you install | Wrapper |
 |---|---|---|
-| macOS (arm64) | `StarryNight.saver` | Swift `ScreenSaverView` (`starry-rs/starry-saver-osx/`) loads the Rust dylib and hands it a `CAMetalLayer` |
+| macOS 13+ (Apple Silicon + Intel) | `StarryNight.saver` | Swift `ScreenSaverView` (`starry-rs/starry-saver-osx/`) loads the Rust dylib and hands it a `CAMetalLayer` |
 | Windows (x64) | `StarryNight.scr` | `starry-scr` binary: handles the `/s`, `/p <hwnd>`, `/c` screensaver verbs (`starry-rs/starry-app/`) |
 | Linux / GNOME 48 | `starry-night_*.deb` | GNOME Shell extension draws the live sky behind the stock lock screen (clock + password prompt stay GNOME's own) via the `starry-lock-feed` helper |
 
@@ -61,8 +61,9 @@ them for you.
 
 ```bash
 cd starry-rs/starry-saver-osx
-bash build-saver.sh        # builds Rust + Swift, installs to ~/Library/Screen Savers/
-killall legacyScreenSaver  # force-reload the screensaver host before testing
+bash build-saver.sh        # universal Rust + Swift bundle in starry-rs/target/release/
+open ../target/release/StarryNight.saver   # installs it (System Settings asks to confirm)
+killall legacyScreenSaver  # force-reload the screensaver host before testing (macOS caches the old bundle)
 ```
 
 See [`starry-rs/README.md`](starry-rs/README.md) for the full build guide, CLI flags,
