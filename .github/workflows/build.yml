@@ -50,7 +50,9 @@ jobs:
   # -------------------------------------------------------------------------
   build-macos:
     name: macOS (arm64)
-    runs-on: macos-latest
+    # Pinned: macos-latest (newest image) sat queued until GitHub cancelled
+    # it (Dec 2026, arm64 capacity constraints). macos-15 is also arm64.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust (pinned)
