@@ -4,9 +4,9 @@ A cross-platform Rust + [wgpu](https://wgpu.rs) port of `StarryExcuseForAMacScre
 
 ## Why this exists
 
-The Swift codebase in `../StarryExcuseForAMacScreensaver/` is the current shipping macOS screensaver. The long-term plan is to migrate the entire project — including macOS — to this Rust + wgpu implementation, which can target macOS (Metal), Linux (Vulkan/GL), and Windows (D3D12) from a single codebase.
-
-Until that migration is complete, the Swift code remains the visual ground-truth: when in doubt about how a feature should *look*, run the Swift `StarryPreview.app` and compare side-by-side.
+This Rust + wgpu engine is the whole product: it replaced the original Swift/Metal
+macOS screensaver (removed once the port reached feature parity) and targets macOS
+(Metal), Linux (GL/Vulkan), and Windows (D3D12/Vulkan) from one codebase.
 
 ## Status
 
@@ -27,11 +27,15 @@ Working on the **Rust port roadmap**:
 - [x] **Phase 6b** — debug overlay (FPS counter + CPU usage + build commit via procedural 5×7 bitmap font; `--debug-overlay-enabled`, default off; per-OS CPU% via Mach `task_info` / `/proc/self/stat` / `GetProcessTimes`) → **v0.1 — Rust port now feature-complete vs. shipping Swift macOS build**
 - [x] **Phase 6d** — benchmark harness (`--bench-frames N` + `--bench-tag`; surfaceless `GpuPipelines::render_to_view` loop, 1 warmup + N timed frames each waiting on `device.poll(wait_indefinitely())`; nearest-rank mean/p50/p95/p99/max + cpu/frame stats appended to [`bench-results.md`](./bench-results.md)). Kicks off a measure-then-fix CPU-efficiency campaign; baselines captured at HEAD `0472ae2`. Surfaceless caveat: winit `Poll`→`Wait` busy-spin fixes and explicit `present_mode: Fifo` gains can only be measured via the windowed debug overlay (Phase 6b dogfood).
 
-Platform packaging (`.saver` bundle on macOS, `.scr` on Windows, xscreensaver hack on Linux) and a settings UI are explicitly out of scope until the renderer is at feature parity.
+- [x] **Phase 7a** — macOS `.saver` bundle (`starry-saver` cdylib + Swift `ScreenSaverView` + options panel in `starry-saver-osx/`)
+- [x] **Phase 7b** — Windows `.scr` (`starry-scr`: `/s` fullscreen on every monitor + exit on input, `/p <hwnd>` Settings preview, `/c` opens the TOML config) and per-user install scripts
+- [x] **Phase 7c** — GNOME Shell 48 lock-screen sky (`starry-lock-feed` + extension), `.deb` for amd64/arm64, tag-triggered GitHub Releases
+
+See [Packaging](#packaging) below.
 
 ## Build & run
 
-Requires a stable Rust toolchain (install via [rustup](https://rustup.rs)).
+Requires [rustup](https://rustup.rs); the exact toolchain is pinned in `rust-toolchain.toml` and installed automatically (bump it deliberately: edit `channel`, then fmt + clippy + test).
 
 ```bash
 cargo run            # debug build, fast iteration (uses workspace default-member starry-app)
@@ -285,3 +289,21 @@ Phase 5c brought the Rust port to **feature parity with the shipping Swift macOS
 ## License
 
 MIT — same as the parent project. See [`../LICENSE.md`](../LICENSE.md).
+
+## Packaging
+
+`starry-app` builds three binaries:
+
+| Binary | Purpose |
+|---|---|
+| `starry-app` | CLI + window (`cargo run`). Also accepts the Windows saver verbs, so `starry-app /s` runs the fullscreen exit-on-input saver on any OS. |
+| `starry-scr` | Windows screensaver, shipped as `StarryNight.scr`. GUI subsystem (no console flash). `/s` = one borderless fullscreen window per monitor, exits on key / click / wheel / >10 px mouse move; `/p <hwnd>` = child window in the Settings preview box; `/c` or no args = create + open `%APPDATA%\starry\config.toml` in Notepad. A random seed each run unless the TOML sets `seed`. |
+| `starry-lock-feed` | Frame source for the GNOME lock-screen extension: `starry-lock-feed <w> <h> [fps]` renders offscreen and hands frames over a shared tmpfs file + stdin/stdout handshake (protocol in the source header). Prefers wgpu's GL backend on Linux — on Asahi (Apple M1) Vulkan readback was ~250 MB/s (uncached), GL a steady 30 fps at 2560×1600. `RUST_LOG=starry_lock_feed=debug` logs per-phase timings. |
+
+Config discovery (all platforms): `--config <path>` › user file (`%APPDATA%\starry\config.toml` on Windows, `$XDG_CONFIG_HOME` or `~/.config/starry/config.toml` elsewhere) › `./starry.toml`. TOML keys are the clap field names in **snake_case** (`shooting_stars_enabled`).
+
+**GNOME lock screen** (`packaging/gnome-extension/starry-lockscreen@2bitoperations/`): while locked, spawns one feed per monitor and shows its frames in an `St.ImageContent` inserted directly above the UnlockDialog's `_backgroundGroup` (private API, written against GNOME Shell 48.0). GNOME's own clock and password prompt stay on top and keep handling authentication; if a feed dies, the stock blurred wallpaper shows through. Feeds stop on unlock, while the lock screen is faded to black, and while monitors are in power-save. Measured on an M1 (Asahi, 2560×1600 @ 30 fps): +18% of a core in gnome-shell, 44% in the feed, zero once the screen blanks.
+
+**Testing the extension without logging out**: run a throwaway `gnome-shell --headless --virtual-monitor WxH --wayland-display test-0` inside `dbus-run-session` with `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointed at a temp dir (isolates extensions and dconf from your real session), plus a small helper extension that calls `Main.screenShield.lock()`, `_wakeUpScreen()`, and `Shell.Screenshot` — that's how it was validated.
+
+**Release packages** (`.github/workflows/build.yml`): every PR/master build uploads `StarryNight-macos-arm64.saver.zip`, `StarryNight-windows-x86_64.zip` (`.scr` + `starry-app.exe` + `packaging/windows/*.ps1`), and `starry-night_<ver>_{amd64,arm64}.deb` (`cargo deb -p starry-app`, metadata in `starry-app/Cargo.toml`). Pushing a `v*` tag attaches them all to a GitHub Release. Nothing is code-signed.

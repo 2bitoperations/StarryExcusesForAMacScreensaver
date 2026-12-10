@@ -3,13 +3,19 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](LICENSE.md)
 [![Build & Test](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/actions/workflows/build.yml/badge.svg)](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/actions)
 
-A macOS screensaver inspired by the AfterDark *Starry Night* screensaver from the late 90s.
+A screensaver inspired by the AfterDark *Starry Night* screensaver from the late 90s —
+for macOS, Windows, and the GNOME lock screen on Linux.
 
 ## What's here
 
 The entire simulation and rendering engine is written in **Rust + wgpu** (`starry-rs/`).
-On macOS it ships as a `.saver` bundle: a thin Swift wrapper (`starry-saver-osx/`) loads
-the Rust dylib and hands it a `CAMetalLayer` to draw into.
+Each platform gets a thin native wrapper:
+
+| Platform | What you install | Wrapper |
+|---|---|---|
+| macOS (arm64) | `StarryNight.saver` | Swift `ScreenSaverView` (`starry-rs/starry-saver-osx/`) loads the Rust dylib and hands it a `CAMetalLayer` |
+| Windows (x64) | `StarryNight.scr` | `starry-scr` binary: handles the `/s`, `/p <hwnd>`, `/c` screensaver verbs (`starry-rs/starry-app/`) |
+| Linux / GNOME 48 | `starry-night_*.deb` | GNOME Shell extension draws the live sky behind the stock lock screen (clock + password prompt stay GNOME's own) via the `starry-lock-feed` helper |
 
 The original Swift/Metal implementation that predates the Rust port has been removed.
 It served as the visual ground-truth during the port; with the Rust side at full feature
@@ -26,7 +32,30 @@ parity there was no reason to keep two codebases.
 - Live options panel with editable value fields, per-tab restore-defaults, and a
   "locked to Jupiter scale" planet-sizing mode
 - FPS / CPU debug overlay
+- Windows screensaver (`.scr`, multi-monitor, Settings-dialog preview) and GNOME lock-screen sky
 - Headless `--dump-png` mode; deterministic seed mode for regression testing
+
+## Installing
+
+Grab the packages from the [latest release](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/releases)
+(or the artifacts of any CI run). None of them are code-signed yet, so expect a
+Gatekeeper / SmartScreen warning the first time.
+
+- **macOS** — unzip, double-click `StarryNight.saver`, then pick it in
+  System Settings → Screen Saver.
+- **Windows** — unzip, right-click `install.ps1` → *Run with PowerShell*. Installs per
+  user (no admin) and opens the Screen Saver Settings dialog. *Settings…* opens
+  `%APPDATA%\starry\config.toml`. `uninstall.ps1` removes it.
+- **Linux (GNOME 48)** — `sudo apt install ./starry-night_*_$(dpkg --print-architecture).deb`,
+  then `gnome-extensions enable starry-lockscreen@2bitoperations` and log out and back in
+  (GNOME on Wayland only discovers new extensions at login). Lock the screen and wake it:
+  the sky replaces the blurred wallpaper. Settings live in `~/.config/starry/config.toml`.
+  `starry-app` (a plain window) and `starry-app /s` (fullscreen, exits on input) are
+  included too.
+
+Every platform reads the same TOML options (keys are the `starry-app --help` flag names
+with underscores, e.g. `shooting_stars_enabled = false`); the macOS options panel writes
+them for you.
 
 ## Building (macOS)
 

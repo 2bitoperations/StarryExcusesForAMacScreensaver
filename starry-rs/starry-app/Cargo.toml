@@ -1,15 +1,29 @@
 [package]
 name = "starry-app"
-description = "Windowed shell + CLI entry point for the starry-rs port"
+description = "Starry Night screensaver: window, Windows .scr, and GNOME lock-screen sky"
+default-run = "starry-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "starry-app"
 path = "src/main.rs"
+
+# Windows screensaver; release packaging renames it to StarryNight.scr.
+[[bin]]
+name = "starry-scr"
+path = "src/bin/starry-scr.rs"
+
+# Frame source for the GNOME lock-screen extension (packaging/gnome-extension).
+[[bin]]
+name = "starry-lock-feed"
+path = "src/bin/starry-lock-feed.rs"
 
 [dependencies]
 starry-core = { path = "../starry-core" }
@@ -19,3 +33,34 @@ pollster.workspace = true
 log.workspace = true
 env_logger.workspace = true
 clap.workspace = true
+rand.workspace = true
+toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+
+# `cargo deb -p starry-app` (Linux release builds): the windowed app, the
+# lock-screen frame feed, and the GNOME Shell lock-screen extension.
+[package.metadata.deb]
+name = "starry-night"
+maintainer = "Andrew Malota"
+copyright = "Andrew Malota, MIT license"
+extended-description = """\
+A homage to the classic After Dark "Starry Night" screensaver, rendered with \
+wgpu. Includes starry-app (windowed / fullscreen with `starry-app /s`) and a \
+GNOME Shell 48 extension that shows the live sky behind the lock screen. \
+Enable it with: gnome-extensions enable starry-lockscreen@2bitoperations \
+(then log out and back in)."""
+section = "x11"
+priority = "optional"
+# wgpu loads EGL/Vulkan and winit loads Wayland/X11 libraries at runtime
+# (dlopen), which $auto can't see.
+depends = "$auto, libegl1, libwayland-client0, libxkbcommon0"
+recommends = "libvulkan1, mesa-vulkan-drivers, libgl1-mesa-dri"
+suggests = "gnome-shell (>= 48)"
+assets = [
+    ["target/release/starry-app", "usr/bin/", "755"],
+    ["target/release/starry-lock-feed", "usr/bin/", "755"],
+    ["../packaging/gnome-extension/starry-lockscreen@2bitoperations/metadata.json", "usr/share/gnome-shell/extensions/starry-lockscreen@2bitoperations/", "644"],
+    ["../packaging/gnome-extension/starry-lockscreen@2bitoperations/extension.js", "usr/share/gnome-shell/extensions/starry-lockscreen@2bitoperations/", "644"],
+]
