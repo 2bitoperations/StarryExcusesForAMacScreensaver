@@ -94,30 +94,10 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
 
     // ---- GPU bootstrap (mirrors headless.rs but no readback) ----
     let instance = wgpu::Instance::default();
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        })
-        .await?;
-
-    let info = adapter.get_info();
-    log::info!(
-        "bench adapter: {} (backend={:?}, device_type={:?})",
-        info.name,
-        info.backend,
-        info.device_type
-    );
-
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("starry-rs bench device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            ..Default::default()
-        })
-        .await?;
+    let adapter =
+        crate::gpu::request_adapter(&instance, wgpu::PowerPreference::HighPerformance, None)
+            .await?;
+    let (device, queue) = crate::gpu::request_device(&adapter, "starry-rs bench device").await?;
 
     // Single offscreen render target reused across every frame. No readback
     // (bench doesn't care about pixels, only timings), so just
