@@ -1,0 +1,207 @@
+name: Build & Test
+
+# Branch builds run once per change: on pushes to master, and on pull
+# requests (not on pushes to PR branches too, which doubled every run).
+# Pushing a `v*` tag additionally publishes a GitHub Release with the
+# installable packages for every platform.
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The Rust toolchain is pinned in starry-rs/rust-toolchain.toml; every job
+# installs exactly that with `rustup toolchain install` (no arguments).
+
+jobs:
+  # -------------------------------------------------------------------------
+  # Lint: fmt + clippy — fails fast before the platform builds.
+  # -------------------------------------------------------------------------
+  lint:
+    name: Lint (fmt + clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust (pinned)
+        run: rustup toolchain install
+        working-directory: starry-rs
+      - name: Install system deps
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libegl-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: starry-rs
+      - name: cargo fmt --check
+        run: cargo fmt --check --all
+        working-directory: starry-rs
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: starry-rs
+
+  # -------------------------------------------------------------------------
+  # macOS arm64 — tests, starry-app, and the StarryNight.saver bundle.
+  # -------------------------------------------------------------------------
+  build-macos:
+    name: macOS (arm64)
+    # Pinned: macos-latest (newest image) sat queued until GitHub cancelled
+    # it (Dec 2026, arm64 capacity constraints). macos-15 is also arm64.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust (pinned)
+        run: rustup toolchain install
+        working-directory: starry-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: starry-rs
+      - name: Test
+        run: cargo test --workspace --locked
+        working-directory: starry-rs
+      - name: Build release (app + saver cdylib)
+        run: cargo build --release --locked -p starry-app -p starry-saver
+        working-directory: starry-rs
+      - name: Assemble StarryNight.saver bundle
+        run: starry-rs/starry-saver-osx/build-saver.sh
+      - name: Zip .saver bundle (preserves macOS bundle structure)
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            starry-rs/target/release/StarryNight.saver \
+            StarryNight-macos-arm64.saver.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: StarryNight-macos-arm64.saver.zip
+          retention-days: 14
+
+  # -------------------------------------------------------------------------
+  # Windows x86_64 — tests, plus StarryNight.scr packaged with per-user
+  # install/uninstall scripts (packaging/windows).
+  # -------------------------------------------------------------------------
+  build-windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust (pinned)
+        run: rustup toolchain install
+        working-directory: starry-rs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: starry-rs
+      - name: Test
+        run: cargo test --workspace --locked
+        working-directory: starry-rs
+      - name: Build release
+        run: cargo build --release --locked -p starry-app
+        working-directory: starry-rs
+      - name: Package StarryNight.scr
+        shell: pwsh
+        run: |
+          $d = 'StarryNight-windows-x86_64'
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item starry-rs/target/release/starry-scr.exe "$d/StarryNight.scr"
+          Copy-Item starry-rs/target/release/starry-app.exe $d
+          Copy-Item starry-rs/packaging/windows/* $d
+          Compress-Archive -Path "$d/*" -DestinationPath "$d.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64
+          path: StarryNight-windows-x86_64.zip
+          retention-days: 14
+
+  # -------------------------------------------------------------------------
+  # Debian Trixie (amd64 + arm64) — tests, plus a .deb with starry-app,
+  # starry-lock-feed, and the GNOME Shell lock-screen extension.
+  #
+  # JavaScript actions (checkout, upload-artifact) run on the host but
+  # operate on the shared workspace volume; `run:` steps execute inside the
+  # debian:trixie container.
+  # -------------------------------------------------------------------------
+  build-linux:
+    name: Debian Trixie (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install git and CA certificates
+        # Must happen before checkout because actions/checkout needs git.
+        run: apt-get update -q && apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install system build dependencies
+        run: |
+          apt-get install -y --no-install-recommends \
+            curl build-essential pkg-config \
+            libwayland-dev libxkbcommon-dev libegl-dev
+
+      - name: Install Rust (pinned)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+        working-directory: starry-rs
+
+      - name: Test
+        run: cargo test --workspace --locked
+        working-directory: starry-rs
+
+      - name: Build release
+        run: cargo build --release --locked -p starry-app
+        working-directory: starry-rs
+
+      - name: Build .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p starry-app --no-build
+        working-directory: starry-rs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: starry-rs/target/debian/*.deb
+          retention-days: 14
+
+  # -------------------------------------------------------------------------
+  # Release — only for `v*` tags: attach every platform's package.
+  # -------------------------------------------------------------------------
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Starry Night $GITHUB_REF_NAME" \
+            --generate-notes

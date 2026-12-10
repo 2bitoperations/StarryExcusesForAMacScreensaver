@@ -1,36 +1,77 @@
-# StarryExcusesForAMacScreensaver.saver
+# StarryExcusesForAMacScreensaver
 
-[![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](https://github.com/kimar/DeveloperExcuses/blob/master/LICENSE.md)
+[![License](https://img.shields.io/badge/license-MIT-green.svg?style=flat)](LICENSE.md)
+[![Build & Test](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/actions/workflows/build.yml/badge.svg)](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/actions)
 
-## What is this?
-This is a screensaver for MacOS that tries to be an homage to the old AfterDark Starry Night screensaver from the late 90s. Largely implemented in Swift with a Metal renderer. 
+A screensaver inspired by the AfterDark *Starry Night* screensaver from the late 90s —
+for macOS, Windows, and the GNOME lock screen on Linux.
 
-## Status
-Very basic implementation.
-- [x] buildings
-- [x] stars
-- [x] flasher
-- [x] configuration panel
-- [ ] rain
-- [x] shooting stars
-- [x] satellites
-- [x] moon
-- [x] planets (Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto — individually toggleable)
-- [x] planetary moons (Io, Europa, Ganymede, Callisto around Jupiter; Titan around Saturn) as automatic dot sprites
+## What's here
 
-### Planets TODO
-1. **Verify render order** — Planets draw after the building layer and before the moon in `encodeCompositeAndMoon()`. This *should* place them above all buildings and behind the moon. Visually confirm this is working correctly and adjust if needed.
-2. [x] **Planet phase calculation** — Implemented Earth-Sun-planet phase angle computation with per-planet illuminated fraction and waxing sign.
-3. **Coarse geolocation** — Observer location is hardcoded to Austin, TX (30.2672°N, 97.7431°W). Detect coarse location from system timezone or CoreLocation.
-4. **Visual tuning** — Confirm all planet textures look right at runtime. Tweak band colors, Great Red Spot, limb darkening, storm details, and noise as needed.
+The entire simulation and rendering engine is written in **Rust + wgpu** (`starry-rs/`).
+Each platform gets a thin native wrapper:
+
+| Platform | What you install | Wrapper |
+|---|---|---|
+| macOS (arm64) | `StarryNight.saver` | Swift `ScreenSaverView` (`starry-rs/starry-saver-osx/`) loads the Rust dylib and hands it a `CAMetalLayer` |
+| Windows (x64) | `StarryNight.scr` | `starry-scr` binary: handles the `/s`, `/p <hwnd>`, `/c` screensaver verbs (`starry-rs/starry-app/`) |
+| Linux / GNOME 48 | `starry-night_*.deb` | GNOME Shell extension draws the live sky behind the stock lock screen (clock + password prompt stay GNOME's own) via the `starry-lock-feed` helper |
+
+The original Swift/Metal implementation that predates the Rust port has been removed.
+It served as the visual ground-truth during the port; with the Rust side at full feature
+parity there was no reason to keep two codebases.
+
+## Features
+
+- Procedural city skyline with randomised buildings and window lights
+- Stars, shooting stars, satellites, a flashing rooftop beacon
+- Moon with real-world phase (Julian-day math), traversal arc, three terminator modes
+- All 8 planets with Keplerian J2000 ephemeris, procedural textures, phase shading,
+  and Saturn's rings (three ring styles)
+- Galilean moons (Io, Europa, Ganymede, Callisto) and Titan as orbital dot sprites
+- Live options panel with editable value fields, per-tab restore-defaults, and a
+  "locked to Jupiter scale" planet-sizing mode
+- FPS / CPU debug overlay
+- Windows screensaver (`.scr`, multi-monitor, Settings-dialog preview) and GNOME lock-screen sky
+- Headless `--dump-png` mode; deterministic seed mode for regression testing
+
+## Installing
+
+Grab the packages from the [latest release](https://github.com/2bitoperations/StarryExcusesForAMacScreensaver/releases)
+(or the artifacts of any CI run). None of them are code-signed yet, so expect a
+Gatekeeper / SmartScreen warning the first time.
+
+- **macOS** — unzip, double-click `StarryNight.saver`, then pick it in
+  System Settings → Screen Saver.
+- **Windows** — unzip, right-click `install.ps1` → *Run with PowerShell*. Installs per
+  user (no admin) and opens the Screen Saver Settings dialog. *Settings…* opens
+  `%APPDATA%\starry\config.toml`. `uninstall.ps1` removes it.
+- **Linux (GNOME 48)** — `sudo apt install ./starry-night_*_$(dpkg --print-architecture).deb`,
+  then `gnome-extensions enable starry-lockscreen@2bitoperations` and log out and back in
+  (GNOME on Wayland only discovers new extensions at login). Lock the screen and wake it:
+  the sky replaces the blurred wallpaper. Settings live in `~/.config/starry/config.toml`.
+  `starry-app` (a plain window) and `starry-app /s` (fullscreen, exits on input) are
+  included too.
+
+Every platform reads the same TOML options (keys are the `starry-app --help` flag names
+with underscores, e.g. `shooting_stars_enabled = false`); the macOS options panel writes
+them for you.
+
+## Building (macOS)
+
+```bash
+cd starry-rs/starry-saver-osx
+bash build-saver.sh        # builds Rust + Swift, installs to ~/Library/Screen Savers/
+killall legacyScreenSaver  # force-reload the screensaver host before testing
+```
+
+See [`starry-rs/README.md`](starry-rs/README.md) for the full build guide, CLI flags,
+and cross-platform (Linux / Windows) instructions.
 
 ## Provenance
-Fork of https://github.com/kimar/DeveloperExcuses and https://github.com/evangreen/starryn 
 
-And feel free to fork and contribute ;-)
-
-## Getting started
-Open up *DeveloperExcuses.xcodeproj* using Xcode and hit Cmd+B to build it. That's it.
+Originally forked from https://github.com/kimar/DeveloperExcuses and
+https://github.com/evangreen/starryn.
 
 ## License
 
