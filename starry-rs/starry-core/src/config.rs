@@ -96,8 +96,7 @@ pub const BUILD_COMMIT: &str = git_version!(fallback = "unknown");
 ///              : config.planetTerminatorMode == "forcedHalf" ? 0.5
 ///              : Float(state.phaseFraction)
 /// ```
-#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PlanetPhaseMode {
     /// `phaseFraction = 1.0`. Planet renders fully lit; terminator is
     /// invisible regardless of shader mode. Swift default.
@@ -128,8 +127,7 @@ impl std::fmt::Display for PlanetPhaseMode {
 /// retro (Bayer 2×2 dither + 4-color earthy palette), 2 = chunky pixel
 /// (radial 16-step quantize + checker dither). Default is `FlatRetro`
 /// for Swift parity.
-#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RingStyle {
     /// Continuous brightness gradient — physically reasonable, but lacks
     /// the AfterDark-era look the project is going for.
@@ -168,8 +166,7 @@ impl From<RingStyle> for i32 {
 /// `dt`. Consumed only by `app.rs`; headless (`--dump-png`) always uses
 /// its own hardcoded anchor + dt for byte-stable PNG output regardless
 /// of this flag. Phase 6c.
-#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(clap::ValueEnum, Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TimeMode {
     /// Default. `wall_now = SystemTime::now()`, `dt = Instant-derived
     /// frame time` (clamped to `MAX_DT_SECONDS = 0.25s` to defang
@@ -204,7 +201,10 @@ impl std::fmt::Display for TimeMode {
 #[derive(Debug, Clone, Parser)]
 #[command(
     version,
-    about = "starry-rs — Rust+wgpu port of the Starry Night screensaver"
+    about = "starry-rs — Rust+wgpu port of the Starry Night screensaver",
+    // Config files are passed as flags ahead of the real CLI args (see
+    // toml_config.rs), so a repeated flag must override, not error.
+    args_override_self = true
 )]
 pub struct Config {
     /// Width of the window / dump in pixels.
@@ -224,11 +224,11 @@ pub struct Config {
     /// and its keys override clap's built-in defaults; any flag passed on
     /// the command line still takes precedence over both. If the file
     /// doesn't exist, this is a hard error (the user explicitly asked
-    /// for it). When omitted, the loader auto-discovers
-    /// `$XDG_CONFIG_HOME/starry/config.toml` then `./starry.toml` —
-    /// missing files in that path are silently ignored. See
-    /// `toml_config.rs` for the schema (flat snake_case mirror of these
-    /// flags) and `starry-rs/README.md` for examples.
+    /// for it). When omitted, the loader auto-discovers the per-user file
+    /// (`%APPDATA%\starry\config.toml` on Windows, else
+    /// `$XDG_CONFIG_HOME/starry/config.toml`) then `./starry.toml`. Keys are
+    /// these flags with underscores (`stars_fraction = 0.7`); see
+    /// `toml_config.rs`.
     #[arg(long)]
     pub config: Option<PathBuf>,
 

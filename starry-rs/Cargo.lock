@@ -1948,7 +1948,6 @@ dependencies = [
  "png",
  "pollster",
  "rand",
- "serde",
  "toml",
  "wgpu",
  "windows-sys 0.59.0",
