@@ -30,6 +30,7 @@ Working on the **Rust port roadmap**:
 - [x] **Phase 7a** — macOS `.saver` bundle (`starry-saver` cdylib + Swift `ScreenSaverView` + options panel in `starry-saver-osx/`)
 - [x] **Phase 7b** — Windows `.scr` (`starry-scr`: `/s` fullscreen on every monitor + exit on input, `/p <hwnd>` Settings preview, `/c` opens the TOML config) and per-user install scripts
 - [x] **Phase 7c** — GNOME Shell 48 lock-screen sky (`starry-lock-feed` + extension), `.deb` for amd64/arm64, tag-triggered GitHub Releases
+- [x] **Phase 7d** — review fixes: config files parsed as clap flags (no hand-kept `PartialConfig`), one shared GPU setup path (`gpu::request_adapter/request_device` + `surface::SurfaceRenderer`), one device shared across monitors, panic-free macOS FFI, random skyline per macOS activation, universal macOS build, Windows icon + version resource
 
 See [Packaging](#packaging) below.
 
@@ -75,23 +76,24 @@ Stats are nearest-rank percentile (matches `cargo bench` and `hyperfine`; simple
 
 ### Configuration file (TOML)
 
-Any CLI flag can be set in a TOML config file using its kebab-case name. Precedence is **clap defaults < TOML file < explicit CLI flags**, so a CLI flag always wins over the TOML, and the TOML always wins over the built-in defaults.
+A config file is simply more command-line flags: every top-level `key = value` becomes `--key=value`, using the flag name with underscores (`stars_fraction = 0.7` → `--stars-fraction=0.7`; hyphens work too). Precedence is **clap defaults < TOML file < explicit CLI flags**.
 
 Minimal example (`./starry.toml`):
 
 ```toml
 seed = 12345
-width = 1920
-height = 1080
+shooting_stars_enabled = false
+planet_below_horizon_behavior = "random-when-below"   # enum values = the CLI value names
+saturn_ring_tilt_angle = -12.5
 ```
 
 Path discovery:
 - `--config <path>` — explicit. If the file is missing, that's a hard error (the flag is a promise).
-- `$XDG_CONFIG_HOME/starry/config.toml` — auto-discovered. Missing = silent fallthrough.
-- `./starry.toml` (current working directory) — auto-discovered. Missing = silent fallthrough.
+- the per-user file — `%APPDATA%\starry\config.toml` on Windows, else `$XDG_CONFIG_HOME/starry/config.toml` (or `~/.config/…`). Missing = silent fallthrough.
+- `./starry.toml` (current working directory). Missing = silent fallthrough.
 - No file found anywhere → built-in defaults.
 
-`#[serde(deny_unknown_fields)]` is enabled, so typos in TOML key names (e.g. `start-fraction` instead of `stars-fraction`) trigger a parse error at load time rather than being silently ignored. The full list of valid keys is exactly the long-form CLI flag names (kebab-case, without the leading `--`).
+Because clap does the parsing, a typo'd key or a bad value fails with clap's usual error (e.g. `unexpected argument '--stars-fractoin'`), and every new CLI flag is automatically a valid TOML key — `toml_config.rs` never needs editing.
 
 ### CLI flags
 
@@ -211,7 +213,7 @@ Path discovery:
 | `--bench-frames <N>` | — | When set (and `--dump-png` is absent), runs `N` timed frames against a surfaceless `GpuPipelines::render_to_view` loop and exits. 1 warmup frame is discarded (absorbs lazy GPU init / shader compile / page-in skew). Per-frame timing waits on `device.poll(wgpu::PollType::wait_indefinitely())?` so deltas reflect GPU completion, not just submission. Stats (nearest-rank mean / p50 / p95 / p99 / max + cpu/frame from `CpuSampler::sample_process_cpu_seconds()` pre+post loop) are printed to stdout AND appended as one row to [`bench-results.md`](./bench-results.md). Surfaceless caveat: winit `Poll`→`Wait` and explicit `Fifo` gains can't be measured here — those need the windowed Phase 6b debug overlay. |
 | `--bench-tag <label>` | (git short hash + `+dirty` from `git status --porcelain`; `"unknown"` if git isn't around) | Label written to the `bench-results.md` tag column. The default behavior auto-tags every row with the working-tree commit so result rows are self-describing across the per-fix commit cadence. Override for ad-hoc labels like `--bench-tag "baseline-release"` or `--bench-tag "fix-a-poll-wait"`. |
 
-Defaults mirror [`StarryDefaultsManager.swift`](../StarryExcuseForAMacScreensaver/StarryDefaultsManager.swift) so a fresh-install Rust run looks like a fresh-install Swift run.
+Defaults were carried over from the original Swift screensaver's `StarryDefaultsManager.swift` (removed; see git history), so the look didn't change with the port.
 
 ### Logging
 
@@ -236,9 +238,9 @@ starry-rs/
 ├── starry-core/              library crate — window-agnostic; all simulation + GPU pipeline + WGSL + headless
 │   ├── Cargo.toml
 │   └── src/
-│       ├── lib.rs                24 pub mod declarations (no re-exports)
+│       ├── lib.rs                pub mod declarations (no re-exports)
 │       ├── config.rs             clap Config (65 flags incl. `--config <path>` + Phase 6c `--time-mode` / `--fixed-dt` / `--time-anchor` + Phase 6b `--debug-overlay-enabled` + Phase 6d `--bench-frames` / `--bench-tag`) + CLEAR_COLOR, LAYER_WIPE_COLOR + `HEADLESS_NOW_UNIX_SECS` pub const (shared by windowed Phase 6c det-mode default + headless) + BUILD_COMMIT pub const (Phase 6b, from `git_version!()` macro w/ fallback `"unknown"`) + RingStyle enum + Phase 6c TimeMode enum (`Realtime` / `Deterministic` / `Frozen`, serde-derived for TOML)
-│       ├── toml_config.rs        Phase 6a TOML loader: PartialConfig (mirrors Config minus `--config`, all Option<T>) + apply_over + cli_partial_from_matches (uses ValueSource::CommandLine) + path discovery (`$XDG_CONFIG_HOME/starry/config.toml`, `./starry.toml`) + load_config_from_env(). `#[serde(deny_unknown_fields, rename_all = "kebab-case")]`. Phase 6c bumped EXPECTED field-count guard 58 → 61 (Config 59 → 62, PartialConfig 58 → 61); Phase 6d bumped again 61 → 64 (Config 62 → 65, PartialConfig 61 → 64) anchored as `"phase-6d"`.
+│       ├── toml_config.rs        Config files: TOML `key = value` → `--key=value` flags, parsed by clap (args_override_self) so CLI > file > defaults; path discovery + `user_config_path()`
 │       ├── types.rs              Color + Point value types + random_star_color + debug_moon_color_premul (per-Galilean/Titan hue for --debug-moon-colors mode)
 │       ├── buildings.rs          6 BuildingStyles + Building + tile-pattern lookup
 │       ├── skyline.rs            Static world: building generation, sky-floor, flasher, periodic-clear timer
@@ -252,7 +254,8 @@ starry-rs/
 │       ├── planet_texture.rs     8 procedural albedo generators (Mercury/Venus/Mars/Jupiter/Saturn/Uranus/Neptune/Pluto) → 64×64 base → CPU nearest upsample to per-planet diameter; Saturn = pale-gold banded body-only (rings drawn geometrically in shader)
 │       ├── planet_renderer.rs    Planet GPU pipeline: single shader for all 8 planets, per-frame per-planet UBO write, texture cache (HashMap<PlanetIdentity, Texture>), mipmap chain on upload (Swift parity), Saturn-aware quad-aspect 2.0 stretch
 │       ├── engine.rs             Simulation orchestrator: Skyline + 3 layer renderers + Option<Moon> + planets HashMap + RNG + dt clock (wall_now: SystemTime injected). Phase 6c: `frame_with_dt(dt, wall_now)` doc now lists 3 callers (headless, Phase 6c det+frozen modes, unit tests) — no API change. Phase 6b: optional `DebugSmoothers` struct (FPS 500ms accum + 0.6/0.4 EMA; CPU per-frame 0.8/0.2 EMA) + `FrameOutput::debug_overlay: Option<DebugOverlayFrame>` (owned strings, ~30 bytes/frame, populated when `--debug-overlay-enabled`).
-│       ├── gpu.rs                GpuPipelines — window-agnostic wgpu pipelines: DecayLayer ping-pong (3) + Option<MoonRenderer> + Option<PlanetRenderer> + Option<SpriteRenderer> for planet-moons (capacity 5, BlendMode::Over) + Option<DebugOverlayRenderer> (Phase 6b, drawn AFTER moon inside composite pass so glyph text sits on top) + 8-pass render orchestration; renders into a caller-supplied &TextureView
+│       ├── gpu.rs                GpuPipelines — window-agnostic wgpu pipelines: DecayLayer ping-pong (3) + Option<MoonRenderer> + Option<PlanetRenderer> + Option<SpriteRenderer> for planet-moons (capacity 5, BlendMode::Over) + Option<DebugOverlayRenderer> (Phase 6b, drawn AFTER moon inside composite pass so glyph text sits on top) + 8-pass render orchestration; renders into a caller-supplied &TextureView Also `request_adapter` / `request_device` — the one place every binary creates its wgpu device.
+│       ├── surface.rs            SurfaceRenderer — surface config (sRGB, Fifo, Opaque) + resize + acquire/present around GpuPipelines; shared by starry-app and the macOS saver
 │       ├── sprite.rs             Instanced-quad sprite pipeline w/ BlendMode::{Over, Additive} + grow-on-demand VBO
 │       ├── decay.rs              Fullscreen-quad fragment pass: out = max(textureLoad(src) * keep_factor − eps, 0) — eps subtracted in linear space to escape sRGB-8 quantization fixed point
 │       ├── composite.rs          Stateless N-layer compositor: draw_all(device, pass, &[&TextureView])
@@ -268,12 +271,18 @@ starry-rs/
 │       ├── composite.wgsl        Composite vertex (3-vert fullscreen tri) + fragment (textureLoad passthrough)
 │       └── debug.wgsl            Phase 6b: textured-quad shader with per-instance tint. TriangleStrip 4-vertex; corner derived from `vertex_index` via `(v & 1, (v >> 1) & 1)`. Vertex flips top-down screen-px Y to NDC via `1.0 - (y/H)*2`. Fragment samples R8 atlas, multiplies by tint RGBA. Single pipeline drives BOTH text glyphs (atlas alpha + colored tint) AND BG rects (DEL=127 sentinel = solid block + low-α tint).
 │
-└── starry-app/               binary crate — winit shell; owns the surface + main event loop
-    ├── Cargo.toml
-    └── src/
-        ├── main.rs               entry point + CLI dispatch (windowed vs --dump-png)
-        ├── app.rs                winit ApplicationHandler — owns Window + WindowedGpu + Engine + Phase 6c `frame_count: u64` (reset on Resized to keep moon from teleporting after resize). Per-frame `match self.config.time_mode` dispatch: realtime → `Engine::frame(now)` (clamps dt); deterministic → `Engine::frame_with_dt(fixed_dt, anchor + frame_count × fixed_dt)`; frozen → `Engine::frame_with_dt(0.0, anchor)`. `deterministic_wall_now` helper with defensive `.max(0.0)` on negative fixed_dt.
-        └── gpu.rs                WindowedGpu — surface + swap-chain wrapper around GpuPipelines
+├── starry-app/               lib + 3 binaries (see Packaging)
+│   ├── build.rs              Windows only: embeds icon + VERSIONINFO + saver name (windows/starry.rc template)
+│   └── src/
+│       ├── main.rs               `starry-app`: Windows saver verbs, else CLI dispatch (window / --dump-png / --bench-frames)
+│       ├── app.rs                winit ApplicationHandler: one View (window + WindowedGpu + Engine) per window; Windowed / Fullscreen-per-monitor / Preview(hwnd) modes
+│       ├── gpu.rs                GpuContext (instance + adapter + device, created once, shared by all windows) + WindowedGpu (a SurfaceRenderer per window)
+│       ├── saver.rs              Windows saver verb parsing, saver config (random seed unless pinned), `/c` config template
+│       └── bin/                  starry-scr.rs (Windows .scr), starry-lock-feed.rs (GNOME lock-screen frame source)
+├── starry-saver/             macOS cdylib: C FFI (create/frame/resize/destroy) used by the Swift .saver; never unwinds into the host
+├── starry-saver-osx/         Swift ScreenSaverView + options panel + build-saver.sh (universal bundle)
+├── wgpu-hal-patch/           vendored wgpu-hal 29.0.3 minus the macOS occlusion check (breaks legacyScreenSaver; still present in 31.0.1)
+└── packaging/                windows/ install scripts, gnome-extension/, branding/ (icon + make_icon.py)
 ```
 
 The split keeps `starry-core` free of any winit/Surface entanglement so it can be embedded headlessly (CI tests, future tooling, alternate UI shells). `starry-app` is the thin windowed shell — instance creation, adapter pick, surface format selection, event loop, and CLI dispatch.
@@ -306,4 +315,6 @@ Config discovery (all platforms): `--config <path>` › user file (`%APPDATA%\st
 
 **Testing the extension without logging out**: run a throwaway `gnome-shell --headless --virtual-monitor WxH --wayland-display test-0` inside `dbus-run-session` with `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointed at a temp dir (isolates extensions and dconf from your real session), plus a small helper extension that calls `Main.screenShield.lock()`, `_wakeUpScreen()`, and `Shell.Screenshot` — that's how it was validated.
 
-**Release packages** (`.github/workflows/build.yml`): every PR/master build uploads `StarryNight-macos-arm64.saver.zip`, `StarryNight-windows-x86_64.zip` (`.scr` + `starry-app.exe` + `packaging/windows/*.ps1`), and `starry-night_<ver>_{amd64,arm64}.deb` (`cargo deb -p starry-app`, metadata in `starry-app/Cargo.toml`). Pushing a `v*` tag attaches them all to a GitHub Release. Nothing is code-signed.
+**Release packages** (`.github/workflows/build.yml`): every PR/master build uploads `StarryNight-macos-universal.saver.zip` (arm64 + x86_64, macOS 13+), `StarryNight-windows-x86_64.zip` (`.scr` + `starry-app.exe` + `packaging/windows/*.ps1`), and `starry-night_<ver>_{amd64,arm64}.deb` (`cargo deb -p starry-app`, metadata in `starry-app/Cargo.toml`). Pushing a `v*` tag attaches them all to a GitHub Release. Nothing is code-signed: that needs a paid Apple Developer ID (Gatekeeper / notarization) and a Windows code-signing certificate (SmartScreen), so first launch shows a warning on both.
+
+**Icon**: `packaging/branding/make_icon.py` draws the 32×32 pixel-art icon (`uv run --with pillow python packaging/branding/make_icon.py`); `starry-app/build.rs` embeds `starry.ico` into the Windows executables.
