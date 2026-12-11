@@ -9,7 +9,7 @@ default-members = ["starry-app"]
 # Shared package metadata. Each member crate inherits via `.workspace = true`
 # so version bumps, license changes, etc. happen in exactly one place.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Andrew Malota"]
