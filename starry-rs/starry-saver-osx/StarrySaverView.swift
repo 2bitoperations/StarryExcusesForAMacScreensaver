@@ -9,13 +9,6 @@ import os.log
 // @loader_path/../Frameworks baked in by build-saver.sh.
 // ---------------------------------------------------------------------------
 
-@_silgen_name("starry_create")
-func starry_create(
-    _ layer: UnsafeMutableRawPointer,
-    _ width: UInt32,
-    _ height: UInt32
-) -> UnsafeMutableRawPointer?
-
 @_silgen_name("starry_frame")
 func starry_frame(_ handle: UnsafeMutableRawPointer)
 
@@ -57,6 +50,19 @@ class StarrySaverView: ScreenSaverView {
     // working pattern (mirrored from StarryExcuseForAView.swift) is wantsLayer=true
     // plus an explicit CAMetalLayer sublayer added in startAnimation.
     private var metalLayer: CAMetalLayer?
+
+    // Skyline seed for this run. Picked fresh in startAnimation so each
+    // activation shows a new city, but kept across live config reloads and
+    // invisible→visible GPU re-creation so the skyline doesn't jump. (The
+    // options panel never stores a seed, so without this every night was
+    // seed 42.) TOML integers are i64, hence the range.
+    private var sessionSeed = UInt64.random(in: 0...UInt64(Int64.max))
+
+    /// The user's options plus this run's seed (unless they pinned one).
+    private func optionsTOML(_ base: String = RustDefaultsManager().tomlString()) -> String {
+        let pinsSeed = base.split(separator: "\n").contains { $0.hasPrefix("seed ") || $0.hasPrefix("seed=") }
+        return pinsSeed ? base : base + "\nseed = \(sessionSeed)\n"
+    }
 
     // MARK: - Visibility state (ported from StarryExcuseForAView.swift)
 
@@ -107,6 +113,7 @@ class StarrySaverView: ScreenSaverView {
         log.info("startAnimation \(Int(self.bounds.width))×\(Int(self.bounds.height)) pts")
         registerListeners()
         guard renderHandle == nil else { return }
+        sessionSeed = UInt64.random(in: 0...UInt64(Int64.max))
 
         // Set wantsLayer here (not in init) so the backing layer is created
         // while the view is already in a window — the same order used by
@@ -136,7 +143,7 @@ class StarrySaverView: ScreenSaverView {
         // same pattern used by StarryExcuseForAView.swift lines 344-350.
         let wPx = UInt32(max(bounds.width  * scale, 1))
         let hPx = UInt32(max(bounds.height * scale, 1))
-        let toml = RustDefaultsManager().tomlString()
+        let toml = optionsTOML()
         log.info("starry_create_with_toml \(wPx)×\(hPx) px @ \(scale)x scale (\(toml.utf8.count) toml bytes)")
         renderHandle = toml.withCString { ptr in
             starry_create_with_toml(
@@ -200,7 +207,7 @@ class StarrySaverView: ScreenSaverView {
 
         let wPx = UInt32(max(bounds.width  * scale, 1))
         let hPx = UInt32(max(bounds.height * scale, 1))
-        let toml = RustDefaultsManager().tomlString()
+        let toml = optionsTOML()
         log.info("recreateResources starry_create_with_toml \(wPx)×\(hPx) px")
         renderHandle = toml.withCString { ptr in
             starry_create_with_toml(
@@ -433,7 +440,7 @@ class StarrySaverView: ScreenSaverView {
         let wPx = UInt32(max(bounds.width  * scale, 1))
         let hPx = UInt32(max(bounds.height * scale, 1))
         log.info("reloadEngine \(wPx)×\(hPx) px (live config update)")
-        renderHandle = toml.withCString { ptr in
+        renderHandle = optionsTOML(toml).withCString { ptr in
             starry_create_with_toml(
                 Unmanaged.passUnretained(mLayer).toOpaque(), wPx, hPx, ptr
             )

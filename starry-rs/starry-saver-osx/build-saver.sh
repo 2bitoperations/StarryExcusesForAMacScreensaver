@@ -15,10 +15,22 @@ TARGET_DIR="$WORKSPACE_DIR/target/release"
 BUNDLE_NAME="StarryNight"
 SAVER_DIR="$TARGET_DIR/$BUNDLE_NAME.saver"
 
-echo "→ Building Rust cdylib (starry-saver)…"
-cargo build --release --locked -p starry-saver --manifest-path "$WORKSPACE_DIR/Cargo.toml"
-
+# Universal binary: Apple Silicon + Intel. Override with
+# STARRY_ARCHS="aarch64" for a faster single-arch dev build.
+ARCHS=(${STARRY_ARCHS:-aarch64 x86_64})
 DYLIB="$TARGET_DIR/libstarry_saver.dylib"
+SLICES=()
+for arch in "${ARCHS[@]}"; do
+    triple="$arch-apple-darwin"
+    echo "→ Building Rust cdylib (starry-saver) for ${triple}…"
+    rustup target add "$triple" >/dev/null 2>&1 || true
+    cargo build --release --locked -p starry-saver --target "$triple" \
+        --manifest-path "$WORKSPACE_DIR/Cargo.toml"
+    SLICES+=("$WORKSPACE_DIR/target/$triple/release/libstarry_saver.dylib")
+done
+mkdir -p "$TARGET_DIR"
+lipo -create "${SLICES[@]}" -output "$DYLIB"
+
 SWIFT_SRCS=(
     "$SCRIPT_DIR/RustDefaultsManager.swift"
     "$SCRIPT_DIR/StarryConfigPanel.swift"
@@ -45,18 +57,27 @@ rm -rf "$SAVER_DIR"
 mkdir -p "$SAVER_DIR/Contents/MacOS"
 mkdir -p "$SAVER_DIR/Contents/Frameworks"
 
-echo "→ Compiling Swift wrapper (commit $COMMIT)…"
-swiftc "${SWIFT_SRCS[@]}" "$BUILD_INFO_SWIFT" \
-    -module-name StarryNightSaver \
-    -emit-library \
-    -o "$SAVER_DIR/Contents/MacOS/$BUNDLE_NAME" \
-    -framework ScreenSaver \
-    -framework QuartzCore \
-    -framework Metal \
-    -framework Cocoa \
-    -L "$TARGET_DIR" \
-    -lstarry_saver \
-    -Xlinker -rpath -Xlinker @loader_path/../Frameworks
+SWIFT_SLICES=()
+for arch in "${ARCHS[@]}"; do
+    swift_arch=${arch/aarch64/arm64}
+    out="$TARGET_DIR/$BUNDLE_NAME-$swift_arch"
+    echo "→ Compiling Swift wrapper for ${swift_arch} (commit ${COMMIT})…"
+    swiftc "${SWIFT_SRCS[@]}" "$BUILD_INFO_SWIFT" \
+        -target "$swift_arch-apple-macos13.0" \
+        -module-name StarryNightSaver \
+        -emit-library \
+        -o "$out" \
+        -framework ScreenSaver \
+        -framework QuartzCore \
+        -framework Metal \
+        -framework Cocoa \
+        -L "$TARGET_DIR" \
+        -lstarry_saver \
+        -Xlinker -rpath -Xlinker @loader_path/../Frameworks
+    SWIFT_SLICES+=("$out")
+done
+lipo -create "${SWIFT_SLICES[@]}" -output "$SAVER_DIR/Contents/MacOS/$BUNDLE_NAME"
+rm -f "${SWIFT_SLICES[@]}"
 
 echo "→ Copying Rust dylib into Frameworks/…"
 cp "$DYLIB" "$SAVER_DIR/Contents/Frameworks/libstarry_saver.dylib"
@@ -70,5 +91,5 @@ echo "→ Ad-hoc signing bundle…"
 codesign --force --deep --sign - "$SAVER_DIR"
 
 echo ""
-echo "✓ Built $SAVER_DIR"
+echo "✓ Built $SAVER_DIR ($(lipo -archs "$SAVER_DIR/Contents/MacOS/$BUNDLE_NAME"))"
 echo "  Install: open \"$SAVER_DIR\""

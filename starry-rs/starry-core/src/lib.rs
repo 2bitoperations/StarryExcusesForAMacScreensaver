@@ -35,5 +35,6 @@ pub mod shooting_stars;
 pub mod skyline;
 pub mod skyline_renderer;
 pub mod sprite;
+pub mod surface;
 pub mod toml_config;
 pub mod types;

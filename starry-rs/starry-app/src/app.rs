@@ -31,7 +31,7 @@ use winit::{
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
 
-use crate::gpu::WindowedGpu;
+use crate::gpu::{GpuContext, WindowedGpu};
 
 /// How far (physical px) the mouse may drift before a fullscreen
 /// screensaver exits. Windows and some mice emit tiny spurious moves when
@@ -65,6 +65,8 @@ pub struct App {
     config: Config,
     mode: Mode,
     views: HashMap<WindowId, View>,
+    /// Shared instance/adapter/device, created with the first window.
+    gpu: Option<GpuContext>,
     started: bool,
 }
 
@@ -74,6 +76,7 @@ impl App {
             config,
             mode,
             views: HashMap::new(),
+            gpu: None,
             started: false,
         }
     }
@@ -102,13 +105,22 @@ impl App {
         }
     }
 
-    fn add_view(&mut self, window: Window) {
+    fn add_view(&mut self, window: Window) -> Result<(), Box<dyn std::error::Error>> {
         let window = Arc::new(window);
         if self.mode == Mode::Fullscreen {
             window.set_cursor_visible(false);
         }
-        let gpu = WindowedGpu::new(window.clone(), &self.config);
-        let size = window.inner_size();
+        let surface = match &self.gpu {
+            Some(ctx) => ctx.create_surface(window.clone())?,
+            None => {
+                let (ctx, surface) = GpuContext::new(window.clone())?;
+                self.gpu = Some(ctx);
+                surface
+            }
+        };
+        let ctx = self.gpu.as_ref().expect("GpuContext initialised above");
+        let gpu = WindowedGpu::new(ctx, window.clone(), surface, &self.config);
+        let size = gpu.size();
         let engine = Engine::new(config_with_dims(&self.config, size.width, size.height));
         log::info!(
             "engine initialised at {}x{} (seed={})",
@@ -126,6 +138,7 @@ impl App {
                 cursor_origin: None,
             },
         );
+        Ok(())
     }
 }
 
@@ -144,7 +157,11 @@ impl ApplicationHandler for App {
         }
         for a in attrs {
             match event_loop.create_window(a) {
-                Ok(w) => self.add_view(w),
+                Ok(w) => {
+                    if let Err(e) = self.add_view(w) {
+                        log::error!("GPU setup failed: {e}");
+                    }
+                }
                 Err(e) => log::error!("create window: {e}"),
             }
         }
