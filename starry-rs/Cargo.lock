@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "starry-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "embed-resource",
@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "starry-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "clap",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "starry-saver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "env_logger",
  "log",
