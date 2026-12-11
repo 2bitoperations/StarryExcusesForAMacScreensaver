@@ -18,7 +18,6 @@ bytemuck.workspace = true
 png.workspace = true
 clap.workspace = true
 pollster.workspace = true
-serde.workspace = true
 toml.workspace = true
 git-version.workspace = true
 

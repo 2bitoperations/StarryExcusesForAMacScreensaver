@@ -19,7 +19,7 @@
 use std::path::Path;
 
 use starry_core::config::Config;
-use starry_core::toml_config::{load_config_from_matches, user_config_path};
+use starry_core::toml_config::{load_config_from_args, user_config_path};
 use winit::event_loop::{ControlFlow, EventLoop};
 
 use crate::app::{App, Mode};
@@ -69,8 +69,7 @@ pub fn parse_saver_args(args: &[String], no_args_means_configure: bool) -> Optio
 /// Config for screensaver runs: defaults < user TOML file. Command-line
 /// flags are not consulted (the args are Windows screensaver verbs).
 pub fn saver_config() -> Result<Config, String> {
-    let matches = <Config as clap::CommandFactory>::command().get_matches_from(["starry-app"]);
-    let mut cfg = load_config_from_matches(&matches)?;
+    let mut cfg = load_config_from_args(["starry-app"])?;
     // A screensaver should look different each time it starts. A seed set
     // explicitly in the TOML file still wins.
     if !toml_sets_seed() {
@@ -192,8 +191,12 @@ mod tests {
             .filter(|l| l.contains(" = "))
             .map(|l| l.split('#').next().unwrap().trim().to_string() + "\n")
             .collect();
-        let parsed: Result<starry_core::toml_config::PartialConfig, _> =
-            toml::from_str(&uncommented);
+        let parsed = starry_core::toml_config::toml_to_args(&uncommented).and_then(|args| {
+            <starry_core::config::Config as clap::Parser>::try_parse_from(
+                std::iter::once("starry".to_string()).chain(args),
+            )
+            .map_err(|e| e.to_string())
+        });
         assert!(parsed.is_ok(), "{parsed:?}\n{uncommented}");
     }
 }

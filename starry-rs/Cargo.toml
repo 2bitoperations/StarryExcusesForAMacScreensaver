@@ -9,7 +9,7 @@ default-members = ["starry-app"]
 # Shared package metadata. Each member crate inherits via `.workspace = true`
 # so version bumps, license changes, etc. happen in exactly one place.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 authors = ["Andrew Malota"]
@@ -28,7 +28,6 @@ rand = "0.8"
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.17"
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 # Compile-time git short SHA for the debug overlay's build-info widget; fallback keeps non-git checkouts building.
 git-version = "0.3"
