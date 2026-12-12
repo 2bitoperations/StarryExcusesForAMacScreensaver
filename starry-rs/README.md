@@ -282,7 +282,7 @@ starry-rs/
 ├── starry-saver/             macOS cdylib: C FFI (create/frame/resize/destroy) used by the Swift .saver; never unwinds into the host
 ├── starry-saver-osx/         Swift ScreenSaverView + options panel + build-saver.sh (universal bundle)
 ├── wgpu-hal-patch/           vendored wgpu-hal 29.0.3 minus the macOS occlusion check (breaks legacyScreenSaver; still present in 31.0.1)
-└── packaging/                windows/ install scripts, gnome-extension/, branding/ (icon + make_icon.py)
+└── packaging/                build-windows.ps1, windows/ install scripts, gnome-extension/, branding/ (icon + make_icon.py)
 ```
 
 The split keeps `starry-core` free of any winit/Surface entanglement so it can be embedded headlessly (CI tests, future tooling, alternate UI shells). `starry-app` is the thin windowed shell — instance creation, adapter pick, surface format selection, event loop, and CLI dispatch.
@@ -315,6 +315,6 @@ Config discovery (all platforms): `--config <path>` › user file (`%APPDATA%\st
 
 **Testing the extension without logging out**: run a throwaway `gnome-shell --headless --virtual-monitor WxH --wayland-display test-0` inside `dbus-run-session` with `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointed at a temp dir (isolates extensions and dconf from your real session), plus a small helper extension that calls `Main.screenShield.lock()`, `_wakeUpScreen()`, and `Shell.Screenshot` — that's how it was validated.
 
-**Release packages** (`.github/workflows/build.yml`): every PR/master build uploads `StarryNight-macos-universal.saver.zip` (arm64 + x86_64, macOS 13+), `StarryNight-windows-x86_64.zip` (`.scr` + `starry-app.exe` + `packaging/windows/*.ps1`), and `starry-night_<ver>_{amd64,arm64}.deb` (`cargo deb -p starry-app`, metadata in `starry-app/Cargo.toml`). Pushing a `v*` tag attaches them all to a GitHub Release. Nothing is code-signed: that needs a paid Apple Developer ID (Gatekeeper / notarization) and a Windows code-signing certificate (SmartScreen), so first launch shows a warning on both.
+**Release packages** (`.github/workflows/build.yml`): every PR/master/main build uploads `StarryNight-macos-universal.saver.zip` (arm64 + x86_64, macOS 13+), `StarryNight-windows-x86_64.zip` (built via `packaging/build-windows.ps1`: `.scr` + `starry-app.exe` + `packaging/windows/*` including `install.cmd` / `uninstall.cmd`), and `starry-night_<ver>_{amd64,arm64}.deb` (`cargo deb -p starry-app`, metadata in `starry-app/Cargo.toml`). Pushes to `master`/`main` automatically cut the next `v<major>.<minor>.<patch>` tag (anchored on `starry-rs/Cargo.toml`) and attach all packages to a GitHub Release (manual `v*` tags publish as-is). Nothing is code-signed: that needs a paid Apple Developer ID (Gatekeeper / notarization) and a Windows code-signing certificate (SmartScreen), so first launch shows a warning on both.
 
 **Icon**: `packaging/branding/make_icon.py` draws the 32×32 pixel-art icon (`uv run --with pillow python packaging/branding/make_icon.py`); `starry-app/build.rs` embeds `starry.ico` into the Windows executables.

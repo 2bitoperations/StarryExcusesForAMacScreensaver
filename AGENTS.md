@@ -97,7 +97,9 @@ in a throwaway headless `gnome-shell` with isolated XDG dirs, so your real sessi
 touched.
 
 CI (`.github/workflows/build.yml`) builds and tests every platform, uploads the packages,
-and attaches them to a GitHub Release on `v*` tags.
+and on pushes to `master`/`main` automatically cuts the next `v<major>.<minor>.<patch>`
+tag (anchored on `starry-rs/Cargo.toml`) and publishes a GitHub Release (manual `v*` tags
+also publish).
 
 ## Known quirks
 
