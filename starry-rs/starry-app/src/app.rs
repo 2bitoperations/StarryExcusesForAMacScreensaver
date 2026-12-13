@@ -281,9 +281,7 @@ fn is_exit_input(event: &WindowEvent, cursor_origin: &mut Option<PhysicalPositio
         }
         | WindowEvent::MouseWheel { .. }
         | WindowEvent::Touch(_) => true,
-        WindowEvent::CursorMoved { position, .. } => {
-            cursor_exceeds_threshold(*position, cursor_origin)
-        }
+        WindowEvent::CursorMoved { position, .. } => cursor_moved(*position, cursor_origin),
         _ => false,
     }
 }
@@ -292,7 +290,7 @@ fn past_startup_grace(started_at: Option<Instant>, now: Instant) -> bool {
     started_at.is_some_and(|t| now.saturating_duration_since(t) >= STARTUP_GRACE)
 }
 
-fn cursor_exceeds_threshold(
+fn cursor_moved(
     position: PhysicalPosition<f64>,
     cursor_origin: &mut Option<PhysicalPosition<f64>>,
 ) -> bool {
@@ -371,8 +369,9 @@ mod tests {
     #[test]
     fn startup_grace_blocks_early_input() {
         let start = Instant::now();
+        let half = start + Duration::from_millis(500);
         assert!(!past_startup_grace(None, start));
-        assert!(!past_startup_grace(Some(start), start + Duration::from_millis(500)));
+        assert!(!past_startup_grace(Some(start), half));
         assert!(past_startup_grace(Some(start), start + STARTUP_GRACE));
     }
 
@@ -380,12 +379,12 @@ mod tests {
     fn cursor_threshold_anchors_and_resets() {
         let pos = PhysicalPosition::new;
         let mut origin = None;
-        assert!(!cursor_exceeds_threshold(pos(100.0, 100.0), &mut origin));
-        assert!(!cursor_exceeds_threshold(pos(105.0, 105.0), &mut origin));
-        assert!(cursor_exceeds_threshold(pos(120.0, 100.0), &mut origin));
+        assert!(!cursor_moved(pos(100.0, 100.0), &mut origin));
+        assert!(!cursor_moved(pos(105.0, 105.0), &mut origin));
+        assert!(cursor_moved(pos(120.0, 100.0), &mut origin));
 
         // Simulating a resize/move coordinate shift resets the baseline.
         origin = None;
-        assert!(!cursor_exceeds_threshold(pos(2500.0, 1400.0), &mut origin));
+        assert!(!cursor_moved(pos(2500.0, 1400.0), &mut origin));
     }
 }
