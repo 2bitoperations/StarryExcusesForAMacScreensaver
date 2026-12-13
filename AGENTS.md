@@ -96,10 +96,12 @@ stale code.
 in a throwaway headless `gnome-shell` with isolated XDG dirs, so your real session is never
 touched.
 
-CI (`.github/workflows/build.yml`) builds and tests every platform, uploads the packages,
-and on pushes to `master`/`main` automatically cuts the next `v<major>.<minor>.<patch>`
-tag (anchored on `starry-rs/Cargo.toml`) and publishes a GitHub Release (manual `v*` tags
-also publish).
+CI (`.github/workflows/build.yml`) builds and tests every platform, uploads the packages
+(including Windows `-install.exe`, portable `.zip`, and Store-ready `.msix` built with
+`+crt-static` in `starry-rs/.cargo/config.toml`), and on pushes to `master`/`main`
+automatically commits the next `v<major>.<minor>.<patch>` version bump to
+`starry-rs/Cargo.toml`, `starry-rs/Cargo.lock`, and `starry-rs/starry-saver-osx/Info.plist`
+(`[skip ci]`), tags it, and publishes a GitHub Release (manual `v*` tags also publish).
 
 ## Known quirks
 

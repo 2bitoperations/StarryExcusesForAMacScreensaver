@@ -57,11 +57,35 @@ def draw() -> Image.Image:
     return img
 
 
+def draw_wide_tile(icon: Image.Image) -> Image.Image:
+    wide = Image.new("RGBA", (310, 150))
+    px = wide.load()
+    for y in range(150):
+        t = y / 149
+        c = tuple(round(a + (b - a) * t) for a, b in zip(SKY_TOP, SKY_BOTTOM))
+        for x in range(310):
+            px[x, y] = (*c, 255)
+    tile = icon.resize((150, 150), Image.NEAREST)
+    wide.paste(tile, ((310 - 150) // 2, 0), tile)
+    return wide
+
+
 def main() -> None:
     out = Path(__file__).resolve().parent
-    big = draw().resize((256, 256), Image.NEAREST)
+    icon = draw()
+    big = icon.resize((256, 256), Image.NEAREST)
     big.save(out / "starry.png")
     big.save(out / "starry.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
+
+    msix_dir = out / "msix"
+    msix_dir.mkdir(exist_ok=True)
+    for filename, size in (
+        ("StoreLogo.png", 50),
+        ("Square44x44Logo.png", 44),
+        ("Square150x150Logo.png", 150),
+    ):
+        icon.resize((size, size), Image.NEAREST).save(msix_dir / filename)
+    draw_wide_tile(icon).save(msix_dir / "Wide310x150Logo.png")
 
 
 if __name__ == "__main__":

@@ -2,8 +2,9 @@ name: Build & Test
 
 # Branch builds run once per change: on pushes to master/main, and on pull
 # requests (not on pushes to PR branches too, which doubled every run).
-# Pushes to master/main automatically cut the next v<major>.<minor>.<patch>
-# tag and publish a GitHub Release; manual `v*` tags publish as-is.
+# Pushes to master/main automatically bump Cargo.toml/Cargo.lock/Info.plist,
+# push the bump commit ([skip ci]), tag v<major>.<minor>.<patch>, and publish
+# a GitHub Release; manual `v*` tags publish as-is.
 on:
   push:
     branches: [master, main]
@@ -20,10 +21,80 @@ concurrency:
 
 jobs:
   # -------------------------------------------------------------------------
+  # Version — resolve the build version once so all platforms, installers,
+  # MSIX manifests, and the release commit/tag stay in lockstep.
+  # -------------------------------------------------------------------------
+  version:
+    name: Resolve Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      should_bump: ${{ steps.resolve.outputs.should_bump }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compute version
+        id: resolve
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          base_ver="$(awk -F'"' '/^version = / { print $2; exit }' starry-rs/Cargo.toml)"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            VERSION="${TAG#v}"
+            SHOULD_RELEASE="true"
+            SHOULD_BUMP="false"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]] && [[ "$GITHUB_REF" == "refs/heads/master" || "$GITHUB_REF" == "refs/heads/main" ]]; then
+            existing="$(git tag --points-at "$GITHUB_SHA" --list 'v*' | head -n1 || true)"
+            if [ -n "$existing" ]; then
+              VERSION="$base_ver"
+              TAG="$existing"
+              SHOULD_RELEASE="false"
+              SHOULD_BUMP="false"
+            else
+              major_minor="${base_ver%.*}"
+              toml_patch="${base_ver##*.}"
+              escaped="${major_minor//./\\.}"
+              latest_patch="$(git tag -l "v${major_minor}.*" \
+                | grep -E "^v${escaped}\\.[0-9]+$" \
+                | sed -E "s/^v${escaped}\\.//" \
+                | sort -n | tail -n1 || true)"
+              if [ -z "$latest_patch" ]; then
+                VERSION="$base_ver"
+              else
+                max_patch="$toml_patch"
+                if [ "$latest_patch" -gt "$max_patch" ]; then
+                  max_patch="$latest_patch"
+                fi
+                VERSION="${major_minor}.$((max_patch + 1))"
+              fi
+              TAG="v${VERSION}"
+              SHOULD_RELEASE="true"
+              SHOULD_BUMP="true"
+            fi
+          else
+            VERSION="$base_ver"
+            TAG="v${VERSION}"
+            SHOULD_RELEASE="false"
+            SHOULD_BUMP="false"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "should_bump=$SHOULD_BUMP" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$VERSION tag=$TAG should_release=$SHOULD_RELEASE should_bump=$SHOULD_BUMP"
+
+  # -------------------------------------------------------------------------
   # Lint: fmt + clippy — fails fast before the platform builds.
   # -------------------------------------------------------------------------
   lint:
     name: Lint (fmt + clippy)
+    needs: [version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -38,6 +109,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: starry-rs
+      - name: Set build version
+        run: python3 starry-rs/packaging/set_version.py "${{ needs.version.outputs.version }}"
       - name: cargo fmt --check
         run: cargo fmt --check --all
         working-directory: starry-rs
@@ -50,6 +123,7 @@ jobs:
   # -------------------------------------------------------------------------
   build-macos:
     name: macOS (universal)
+    needs: [version]
     # Pinned: macos-latest (newest image) sat queued until GitHub cancelled
     # it (Dec 2026, arm64 capacity constraints). macos-15 is also arm64.
     runs-on: macos-15
@@ -61,6 +135,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: starry-rs
+      - name: Set build version
+        run: python3 starry-rs/packaging/set_version.py "${{ needs.version.outputs.version }}"
       - name: Test
         run: cargo test --workspace --locked
         working-directory: starry-rs
@@ -81,11 +157,11 @@ jobs:
           retention-days: 14
 
   # -------------------------------------------------------------------------
-  # Windows x86_64 — tests, plus StarryNight.scr packaged with per-user
-  # install/uninstall scripts (packaging/windows).
+  # Windows x64 — tests, plus portable .zip, Inno Setup -install.exe, and .msix.
   # -------------------------------------------------------------------------
   build-windows:
-    name: Windows (x86_64)
+    name: Windows (x64)
+    needs: [version]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -95,20 +171,22 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: starry-rs
+      - name: Set build version
+        run: python starry-rs/packaging/set_version.py "${{ needs.version.outputs.version }}"
       - name: Test
         run: cargo test --workspace --locked
         working-directory: starry-rs
       - name: Build release
         run: cargo build --release --locked -p starry-app
         working-directory: starry-rs
-      - name: Package StarryNight.scr
+      - name: Package Windows x64 artifacts
         shell: pwsh
         run: |
-          starry-rs/packaging/build-windows.ps1 -SkipBuild -OutDir StarryNight-windows-x86_64 -ZipPath StarryNight-windows-x86_64.zip
+          starry-rs/packaging/build-windows.ps1 -SkipBuild -RequireInstallers -Version "${{ needs.version.outputs.version }}" -OutDir dist-windows
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x86_64
-          path: StarryNight-windows-x86_64.zip
+          name: windows-x64
+          path: dist-windows/*
           retention-days: 14
 
   # -------------------------------------------------------------------------
@@ -121,6 +199,7 @@ jobs:
   # -------------------------------------------------------------------------
   build-linux:
     name: Debian Trixie (${{ matrix.arch }})
+    needs: [version]
     strategy:
       fail-fast: false
       matrix:
@@ -145,7 +224,7 @@ jobs:
       - name: Install system build dependencies
         run: |
           apt-get install -y --no-install-recommends \
-            curl build-essential pkg-config \
+            curl python3 build-essential pkg-config \
             libwayland-dev libxkbcommon-dev libegl-dev
 
       - name: Install Rust (pinned)
@@ -155,6 +234,9 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustup" toolchain install
         working-directory: starry-rs
+
+      - name: Set build version
+        run: python3 starry-rs/packaging/set_version.py "${{ needs.version.outputs.version }}"
 
       - name: Test
         run: cargo test --workspace --locked
@@ -177,15 +259,13 @@ jobs:
           retention-days: 14
 
   # -------------------------------------------------------------------------
-  # Release — pushes to master/main auto-cut the next v<major>.<minor>.<patch>
-  # tag (anchored on starry-rs/Cargo.toml); manual v* tags publish as-is.
+  # Release — commits the version bump back to master/main, tags vX.Y.Z,
+  # and publishes all platform packages to GitHub Releases.
   # -------------------------------------------------------------------------
   release:
     name: Publish GitHub Release
-    if: >-
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [lint, build-macos, build-windows, build-linux]
+    if: needs.version.outputs.should_release == 'true'
+    needs: [version, lint, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -197,43 +277,37 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Create tag and release
+      - name: Bump version commit, tag, and publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --tags --force
+          VERSION="${{ needs.version.outputs.version }}"
+          TAG="${{ needs.version.outputs.tag }}"
 
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="$GITHUB_REF_NAME"
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "Release $TAG already exists; skipping."
-              exit 0
-            fi
-          else
-            existing="$(git tag --points-at "$GITHUB_SHA" --list 'v*' | head -n1 || true)"
-            if [ -n "$existing" ]; then
-              echo "Commit $GITHUB_SHA is already tagged $existing; skipping auto-tag."
-              exit 0
-            fi
-            base_ver="$(awk -F'"' '/^version = / { print $2; exit }' starry-rs/Cargo.toml)"
-            major_minor="${base_ver%.*}"
-            escaped="${major_minor//./\\.}"
-            latest_patch="$(git tag -l "v${major_minor}.*" \
-              | grep -E "^v${escaped}\\.[0-9]+$" \
-              | sed -E "s/^v${escaped}\\.//" \
-              | sort -n | tail -n1 || true)"
-            if [ -z "$latest_patch" ]; then
-              TAG="v${base_ver}"
-            else
-              TAG="v${major_minor}.$((latest_patch + 1))"
-            fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            exit 0
           fi
 
-          echo "Publishing release $TAG for $GITHUB_SHA"
+          if [ "${{ needs.version.outputs.should_bump }}" = "true" ]; then
+            python3 starry-rs/packaging/set_version.py "$VERSION"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add starry-rs/Cargo.toml starry-rs/Cargo.lock starry-rs/starry-saver-osx/Info.plist
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): bump version to $TAG [skip ci]"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
+            TARGET_SHA="$(git rev-parse HEAD)"
+          else
+            TARGET_SHA="$GITHUB_SHA"
+          fi
+
+          echo "Publishing release $TAG for $TARGET_SHA"
           ls -l dist
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --target "$TARGET_SHA" \
             --title "Starry Night $TAG" \
             --generate-notes

@@ -1,0 +1,5 @@
+# Statically link the MSVC C runtime on Windows so StarryNight.scr and
+# starry-app.exe run on clean Windows installs with zero VCRUNTIME140.dll
+# or VC++ Redistributable dependency.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

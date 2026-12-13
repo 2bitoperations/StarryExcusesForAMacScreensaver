@@ -43,10 +43,12 @@ Gatekeeper / SmartScreen warning the first time.
 
 - **macOS** — unzip, double-click `StarryNight.saver`, then pick it in
   System Settings → Screen Saver.
-- **Windows** — unzip, double-click `install.cmd` (or run
-  `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`). Installs per
-  user (no admin) and opens the Screen Saver Settings dialog. *Settings…* opens
-  `%APPDATA%\starry\config.toml`. `uninstall.cmd` / `uninstall.ps1` removes it.
+- **Windows** — run `starry-night-<ver>-windows-x64-install.exe` for the graphical
+  wizard, or unzip `starry-night-<ver>-windows-x64.zip` and double-click `install.cmd`
+  (`powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`). Installs per
+  user (no admin), registers in Add/Remove Programs, and opens Screen Saver Settings.
+  *Settings…* opens `%APPDATA%\starry\config.toml`. Uninstall via Add/Remove Programs or
+  `uninstall.cmd`. (A Store-ready `.msix` artifact is also produced by CI.)
 - **Linux (GNOME 48)** — `sudo apt install ./starry-night_*_$(dpkg --print-architecture).deb`,
   then `gnome-extensions enable starry-lockscreen@2bitoperations` and log out and back in
   (GNOME on Wayland only discovers new extensions at login). Lock the screen and wake it:
