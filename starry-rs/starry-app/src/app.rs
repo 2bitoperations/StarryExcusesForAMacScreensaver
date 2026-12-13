@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starry_core::{
     config::{Config, TimeMode},
@@ -37,6 +37,12 @@ use crate::gpu::{GpuContext, WindowedGpu};
 /// screensaver exits. Windows and some mice emit tiny spurious moves when
 /// the saver starts, so "any motion" would exit immediately.
 const MOUSE_EXIT_THRESHOLD_PX: f64 = 10.0;
+
+/// Ignore fullscreen exit-on-input events briefly after startup. On Windows
+/// 11, borderless fullscreen creation emits a burst of resize/move events
+/// that shift window-local cursor coordinates, and clicking "Preview" in
+/// Screen Saver Settings leaves the user's hand on the mouse momentarily.
+const STARTUP_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -68,6 +74,7 @@ pub struct App {
     /// Shared instance/adapter/device, created with the first window.
     gpu: Option<GpuContext>,
     started: bool,
+    started_at: Option<Instant>,
 }
 
 impl App {
@@ -78,6 +85,7 @@ impl App {
             views: HashMap::new(),
             gpu: None,
             started: false,
+            started_at: None,
         }
     }
 
@@ -167,15 +175,18 @@ impl ApplicationHandler for App {
         }
         if self.views.is_empty() {
             event_loop.exit();
+        } else {
+            self.started_at = Some(Instant::now());
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.mode == Mode::Fullscreen
+            && past_startup_grace(self.started_at, Instant::now())
             && let Some(view) = self.views.get_mut(&id)
             && is_exit_input(&event, &mut view.cursor_origin)
         {
-            log::info!("user input; exiting screensaver");
+            log::info!("user input ({event:?}); exiting screensaver");
             event_loop.exit();
             return;
         }
@@ -191,10 +202,19 @@ impl ApplicationHandler for App {
                 }
             }
 
+            WindowEvent::Moved(_) => {
+                if let Some(view) = self.views.get_mut(&id) {
+                    view.cursor_origin = None;
+                }
+            }
+
             WindowEvent::Resized(new_size) => {
                 let Some(view) = self.views.get_mut(&id) else {
                     return;
                 };
+                // Resizing shifts window-local cursor coordinates; re-anchor
+                // on the next move so the resize itself can't trip exit-on-move.
+                view.cursor_origin = None;
                 if new_size.width == 0 || new_size.height == 0 {
                     return;
                 }
@@ -261,17 +281,30 @@ fn is_exit_input(event: &WindowEvent, cursor_origin: &mut Option<PhysicalPositio
         }
         | WindowEvent::MouseWheel { .. }
         | WindowEvent::Touch(_) => true,
-        WindowEvent::CursorMoved { position, .. } => match cursor_origin {
-            None => {
-                *cursor_origin = Some(*position);
-                false
-            }
-            Some(o) => {
-                let (dx, dy) = (position.x - o.x, position.y - o.y);
-                dx.hypot(dy) > MOUSE_EXIT_THRESHOLD_PX
-            }
-        },
+        WindowEvent::CursorMoved { position, .. } => {
+            cursor_exceeds_threshold(*position, cursor_origin)
+        }
         _ => false,
+    }
+}
+
+fn past_startup_grace(started_at: Option<Instant>, now: Instant) -> bool {
+    started_at.is_some_and(|t| now.saturating_duration_since(t) >= STARTUP_GRACE)
+}
+
+fn cursor_exceeds_threshold(
+    position: PhysicalPosition<f64>,
+    cursor_origin: &mut Option<PhysicalPosition<f64>>,
+) -> bool {
+    match cursor_origin {
+        None => {
+            *cursor_origin = Some(position);
+            false
+        }
+        Some(o) => {
+            let (dx, dy) = (position.x - o.x, position.y - o.y);
+            dx.hypot(dy) > MOUSE_EXIT_THRESHOLD_PX
+        }
     }
 }
 
@@ -329,4 +362,30 @@ fn deterministic_wall_now(cfg: &Config, frame_count: u64) -> SystemTime {
     let anchor = UNIX_EPOCH + Duration::from_secs(cfg.time_anchor);
     let elapsed = (cfg.fixed_dt * frame_count as f64).max(0.0);
     anchor + Duration::from_secs_f64(elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_grace_blocks_early_input() {
+        let start = Instant::now();
+        assert!(!past_startup_grace(None, start));
+        assert!(!past_startup_grace(Some(start), start + Duration::from_millis(500)));
+        assert!(past_startup_grace(Some(start), start + STARTUP_GRACE));
+    }
+
+    #[test]
+    fn cursor_threshold_anchors_and_resets() {
+        let pos = PhysicalPosition::new;
+        let mut origin = None;
+        assert!(!cursor_exceeds_threshold(pos(100.0, 100.0), &mut origin));
+        assert!(!cursor_exceeds_threshold(pos(105.0, 105.0), &mut origin));
+        assert!(cursor_exceeds_threshold(pos(120.0, 100.0), &mut origin));
+
+        // Simulating a resize/move coordinate shift resets the baseline.
+        origin = None;
+        assert!(!cursor_exceeds_threshold(pos(2500.0, 1400.0), &mut origin));
+    }
 }
