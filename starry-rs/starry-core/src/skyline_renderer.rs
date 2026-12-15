@@ -8,9 +8,9 @@
 //! debt across frames so the long-run rate stays exact even at variable dt.
 //!
 //! NOTE: the flasher (warning beacon) is intentionally NOT emitted here.
-//! It lives on its own decay-in-place layer (see `gpu.rs` flasher slot)
-//! so the OFF half of its blink cycle can fade out cleanly via the decay
-//! shader. Baking it into the persistent skyline texture (the pre-fix
+//! It lives on its own fading trail layer (see `trail.rs` and the
+//! `gpu.rs` flasher slot) so the OFF half of its blink cycle can fade out
+//! cleanly. Baking it into the persistent skyline texture (the pre-fix
 //! design) would leave a permanently-lit red dot during every OFF half.
 //! The flasher sprite is emitted by `Engine::frame_impl` directly into
 //! `FrameOutput.flasher`.

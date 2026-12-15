@@ -6,177 +6,80 @@
 //! - **Skyline** (persist-and-wipe): one full-size texture (`skyline_tex`)
 //!   that accumulates sprites across frames until the engine fires
 //!   `clear_skyline`, at which point its `LoadOp` becomes `Clear` for a
-//!   one-frame wipe. Single sprite pipeline in `Over` blend mode.
+//!   one-frame wipe. Single sprite pipeline in `Over` blend mode. New
+//!   sprites are batched and written every `SKYLINE_FLUSH_INTERVAL_S`
+//!   rather than every frame: each write is a full-texture load+store on
+//!   a tile-based GPU (~1 ms at 6K), and stars popping in 0.1 s late
+//!   is invisible.
 //!
-//! - **Flasher** (decay-in-place, `Over` blend): the warning beacon on
-//!   the tallest building. Sprite-emitted every ON frame at full
-//!   intensity; the decay layer exponentially fades the pixels during
-//!   OFF frames so the OFF half of the blink cycle reads as a warm
-//!   incandescent cooldown rather than an instant snap-off. Optional —
-//!   allocated only when `config.flasher_period_s > 0.0` (period 0
-//!   disables the flasher entirely).
-//!
-//! - **Satellites** (decay-in-place, `Additive` blend): ping-pong texture
-//!   pair so each frame can fade the previous result and additively draw
-//!   the new sprites on top. Optional — allocated only when
-//!   `config.satellites_enabled`.
-//!
-//! - **Shooting stars** (decay-in-place, `Additive` blend): same pattern
-//!   as satellites, independent ping-pong pair and independent
-//!   `DecayRenderer` (one UBO per layer so per-layer half-lives don't
-//!   collide via FIFO queue writes — see `decay.rs`). Optional.
+//! - **Flasher** (`Over` blend), **satellites** and **shooting stars**
+//!   (`Additive` blend) are decaying layers. Their fading history is kept
+//!   on the CPU as a sprite list (`trail.rs`) and drawn straight into the
+//!   final pass, so they need no textures and no fullscreen passes. Each
+//!   is optional and allocates nothing when disabled.
 //!
 //! Per-frame encode order (matches `StarryMetalRenderer.swift` —
 //! base → flasher → satellites → shooting → planets → planet-moons → moon):
-//!   1. Satellites decay  (read active → write scratch, then swap)
-//!   2. Shooting   decay  (same)
-//!   3. Flasher    decay  (same)
-//!   4. Skyline sprite pass  → `skyline_tex` with conditional Clear
-//!   5. Satellites sprite pass  → active view, additive over decayed result
-//!   6. Shooting   sprite pass  → active view, additive over decayed result
-//!   7. Flasher    sprite pass  → active view, `Over` blend on decayed result
-//!   8. Composite pass: clear the caller's target view to `CLEAR_COLOR`,
-//!      stack enabled layer views in Z-order [skyline, flasher,
-//!      satellites, shooting], then — inside the same render pass — draw
-//!      any visible planets via `PlanetRenderer`, then any planet-moon
-//!      sprites via the dedicated planet-moons `SpriteRenderer` (Galilean
-//!      moons + Titan, `Over` blend), then the moon on top via
-//!      `MoonRenderer` (premultiplied alpha throughout).
-//!
-//! Disabled layers skip their decay+sprite steps entirely and are omitted
-//! from the composite layer list — no GPU work, no allocated textures.
-//! The moon and planets are themselves optional (gated on
-//! `config.moon_enabled` and `config.planets_enabled` respectively): when
-//! disabled the matching renderer is never constructed and the draw call
-//! is skipped. Planet-moons share a single `SpriteRenderer` gated on
-//! `config.planet_moons_enabled`.
+//!   1. Skyline sprite pass → `skyline_tex` (only on flush/clear frames)
+//!   2. Final pass on the caller's target view: clear to `CLEAR_COLOR`,
+//!      composite `skyline_tex`, then draw flasher, satellites, shooting,
+//!      planets, planet-moons, moon and the debug overlay.
 
 use crate::composite::CompositeRenderer;
 use crate::config::{CLEAR_COLOR, Config, LAYER_WIPE_COLOR, SPRITE_CAPACITY};
 use crate::debug_overlay::{DebugInstance, DebugOverlayRenderer, layout_instances};
-use crate::decay::DecayRenderer;
 use crate::engine::{FrameOutput, LayerFrame};
+use crate::gpu_timing::PassTimer;
 use crate::moon_renderer::MoonRenderer;
 use crate::planet_renderer::PlanetRenderer;
-use crate::sprite::{BlendMode, SpriteRenderer};
+use crate::sprite::{BlendMode, SpriteInstance, SpriteRenderer};
+use crate::trail::{Trail, TrailMode};
 
-/// Ping-pong texture pair backing one decay-in-place layer. Each frame
-/// the `decay` shader reads from `active` and writes the faded result
-/// into `scratch`; we then swap so `scratch` becomes the new `active`,
-/// which is what the sprite pass writes additive sprites into and what
-/// the composite pass reads from. End result: `active_view()` always
-/// names the freshly-rendered texture after `run_decay_layer()` returns.
-struct DecayLayer {
-    tex_a: wgpu::Texture,
-    view_a: wgpu::TextureView,
-    tex_b: wgpu::Texture,
-    view_b: wgpu::TextureView,
-    /// `true` ⇒ `tex_a` holds the latest result, `false` ⇒ `tex_b`. The
-    /// matching scratch is the *other* texture. Both textures are
-    /// zero-initialised by wgpu on creation, so the first frame's decay
-    /// pass reads zeros (which is exactly what we want — no garbage trail).
-    active_is_a: bool,
+/// How often batched skyline sprites are written to `skyline_tex`.
+const SKYLINE_FLUSH_INTERVAL_S: f64 = 0.1;
+
+/// One decaying layer: its CPU-side history and the sprite pipeline that
+/// draws it into the final pass.
+struct TrailLayer {
+    trail: Trail,
     sprites: SpriteRenderer,
-    decay: DecayRenderer,
-    /// Pre-built composite bind groups: index 0 = view_a as source,
-    /// index 1 = view_b as source. Selected each frame by `active_comp_bg`
-    /// so the composite pass never calls `create_bind_group`.
-    comp_bgs: [wgpu::BindGroup; 2],
 }
 
-impl DecayLayer {
-    #[allow(clippy::too_many_arguments)]
+impl TrailLayer {
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        sprite_capacity: u64,
-        blend_mode: BlendMode,
-        label: &str,
-        composite: &CompositeRenderer,
+        size: (u32, u32),
+        capacity: u64,
+        blend: BlendMode,
+        mode: TrailMode,
     ) -> Self {
-        let (tex_a, view_a) =
-            create_layer_target(device, width, height, format, &format!("{label} A"));
-        let (tex_b, view_b) =
-            create_layer_target(device, width, height, format, &format!("{label} B"));
-        let sprites = SpriteRenderer::new(device, format, sprite_capacity, blend_mode);
-        sprites.set_viewport(queue, width as f32, height as f32);
-        let decay = DecayRenderer::new(device, format, &view_a, &view_b);
-        let comp_bgs = [
-            composite.create_bind_group_for_view(device, &view_a),
-            composite.create_bind_group_for_view(device, &view_b),
-        ];
+        let sprites = SpriteRenderer::new(device, format, capacity, blend);
+        sprites.set_viewport(queue, size.0 as f32, size.1 as f32);
         Self {
-            tex_a,
-            view_a,
-            tex_b,
-            view_b,
-            active_is_a: true,
+            trail: Trail::new(mode),
             sprites,
-            decay,
-            comp_bgs,
         }
     }
 
-    fn active_view(&self) -> &wgpu::TextureView {
-        if self.active_is_a {
-            &self.view_a
-        } else {
-            &self.view_b
-        }
+    /// Fade the history, add this frame's sprites, and upload the result.
+    fn stage(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &LayerFrame<'_>) {
+        let live = self.trail.advance(frame.keep_factor, frame.sprites);
+        self.sprites.set_instances(device, queue, live);
     }
 
-    fn scratch_view(&self) -> &wgpu::TextureView {
-        if self.active_is_a {
-            &self.view_b
-        } else {
-            &self.view_a
-        }
-    }
-
-    fn swap(&mut self) {
-        self.active_is_a = !self.active_is_a;
-    }
-
-    /// Return the composite bind group for the currently active texture.
-    fn active_comp_bg(&self) -> &wgpu::BindGroup {
-        if self.active_is_a {
-            &self.comp_bgs[0]
-        } else {
-            &self.comp_bgs[1]
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resize(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        label: &str,
-        composite: &CompositeRenderer,
-    ) {
-        let (a, av) = create_layer_target(device, width, height, format, &format!("{label} A"));
-        let (b, bv) = create_layer_target(device, width, height, format, &format!("{label} B"));
-        self.tex_a = a;
-        self.view_a = av;
-        self.tex_b = b;
-        self.view_b = bv;
-        // Reset to a known state: tex_a holds nothing (zero-init), and
-        // the next decay pass will read zeros — same as a fresh start.
-        self.active_is_a = true;
-        self.decay
-            .rebuild_bind_groups(device, &self.view_a, &self.view_b);
-        self.comp_bgs = [
-            composite.create_bind_group_for_view(device, &self.view_a),
-            composite.create_bind_group_for_view(device, &self.view_b),
-        ];
+    fn resize(&mut self, queue: &wgpu::Queue, width: u32, height: u32) {
+        // The engine is rebuilt on resize, so old positions are meaningless.
+        self.trail.clear();
         self.sprites
             .set_viewport(queue, width as f32, height as f32);
+    }
+
+    fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if !self.trail.sprites().is_empty() {
+            self.sprites.draw(pass);
+        }
     }
 }
 
@@ -194,34 +97,36 @@ pub struct GpuPipelines {
     skyline_sprites: SpriteRenderer,
     skyline_tex: wgpu::Texture,
     skyline_view: wgpu::TextureView,
-    /// Flasher decay layer. `Some` iff `config.flasher_period_s > 0.0` at
-    /// construction (period 0 disables the flasher; no allocation, no work).
-    /// Uses `BlendMode::Over` (not Additive like satellites/shooting) so the
-    /// beacon snaps to full intensity on ON frames; the decay shader does
-    /// all the fade work on OFF frames.
-    flasher: Option<DecayLayer>,
-    satellites: Option<DecayLayer>,
-    shooting: Option<DecayLayer>,
+    /// Skyline sprites emitted since the last write to `skyline_tex`.
+    skyline_pending: Vec<SpriteInstance>,
+    /// Simulated seconds since the last skyline flush.
+    skyline_pending_s: f64,
+    /// Flasher beacon. `Some` iff `config.flasher_period_s > 0.0`. Uses
+    /// `Over` and replaces its history on every ON frame, so the beacon
+    /// snaps to full intensity and then fades during the OFF half.
+    flasher: Option<TrailLayer>,
+    satellites: Option<TrailLayer>,
+    shooting: Option<TrailLayer>,
     composite: CompositeRenderer,
     /// Moon renderer. `Some` iff `config.moon_enabled` at construction.
-    /// Drawn inside the composite pass after the layer composite, so it
+    /// Drawn inside the final pass after the other layers, so it
     /// sits on top of everything else in the final image.
     moon: Option<MoonRenderer>,
     /// Planet renderer. `Some` iff `config.planets_enabled` at construction.
-    /// Drawn inside the composite pass between the N-layer composite and the
+    /// Drawn inside the final pass between the trail layers and the
     /// moon — planets sit above skyline/satellite/shooting layers but below
     /// the moon (Swift draw order: planets → planet-moons → moon).
     planets: Option<PlanetRenderer>,
     /// Planet-moon sprite renderer (Galilean moons + Titan). `Some` iff
     /// `config.planet_moons_enabled` at construction. Drawn inside the
-    /// composite pass between `planets` and `moon` — Swift parity. Capacity
+    /// final pass between `planets` and `moon` — Swift parity. Capacity
     /// 5: max concurrent sprites = 4 Galileans + Titan when both Jupiter and
     /// Saturn are visible above the horizon. `BlendMode::Over` matches
     /// Swift's `spriteOver` pipeline.
     planet_moons: Option<SpriteRenderer>,
     /// Debug overlay renderer (FPS/CPU stats + build commit). `Some` iff
     /// `config.debug_overlay_enabled` at construction. Drawn inside the
-    /// composite pass *after* the moon so the overlay text sits on top of
+    /// final pass *after* the moon so the overlay text sits on top of
     /// everything. Owns its own atlas texture + procedural 5×7 glyph font
     /// + grow-on-demand instance buffer.
     debug_overlay: Option<DebugOverlayRenderer>,
@@ -229,9 +134,12 @@ pub struct GpuPipelines {
     /// and refilled each frame by `layout_instances`; avoids a per-frame
     /// heap allocation for the returned `Vec<DebugInstance>`.
     debug_instance_buf: Vec<DebugInstance>,
-    /// Pre-built composite bind group for the static skyline layer. Never
-    /// ping-pongs so one bind group suffices; rebuilt on resize.
+    /// Pre-built composite bind group for the skyline layer; rebuilt on
+    /// resize.
     comp_bg_skyline: wgpu::BindGroup,
+    /// Per-pass GPU timing. Only the bench turns this on (see
+    /// `enable_pass_timing`); `None` costs nothing.
+    timer: Option<PassTimer>,
 }
 
 impl GpuPipelines {
@@ -243,6 +151,7 @@ impl GpuPipelines {
         height: u32,
         app_config: &Config,
     ) -> Self {
+        let size = (width, height);
         let (skyline_tex, skyline_view) =
             create_layer_target(&device, width, height, format, "skyline");
 
@@ -250,50 +159,42 @@ impl GpuPipelines {
             SpriteRenderer::new(&device, format, SPRITE_CAPACITY, BlendMode::Over);
         skyline_sprites.set_viewport(&queue, width as f32, height as f32);
 
-        // Composite renderer created before the decay layers so it can be
-        // passed into DecayLayer::new() for pre-building composite bind groups.
         let composite = CompositeRenderer::new(&device, format);
         let comp_bg_skyline = composite.create_bind_group_for_view(&device, &skyline_view);
 
         let satellites = app_config.satellites_enabled.then(|| {
-            DecayLayer::new(
+            TrailLayer::new(
                 &device,
                 &queue,
                 format,
-                width,
-                height,
+                size,
                 SPRITE_CAPACITY,
                 BlendMode::Additive,
-                "satellites",
-                &composite,
+                TrailMode::Accumulate,
             )
         });
 
         let shooting = app_config.shooting_stars_enabled.then(|| {
-            DecayLayer::new(
+            TrailLayer::new(
                 &device,
                 &queue,
                 format,
-                width,
-                height,
+                size,
                 SPRITE_CAPACITY,
                 BlendMode::Additive,
-                "shooting",
-                &composite,
+                TrailMode::Accumulate,
             )
         });
 
         let flasher = (app_config.flasher_period_s > 0.0).then(|| {
-            DecayLayer::new(
+            TrailLayer::new(
                 &device,
                 &queue,
                 format,
-                width,
-                height,
+                size,
                 1,
                 BlendMode::Over,
-                "flasher",
-                &composite,
+                TrailMode::Replace,
             )
         });
 
@@ -330,6 +231,8 @@ impl GpuPipelines {
             skyline_sprites,
             skyline_tex,
             skyline_view,
+            skyline_pending: Vec::new(),
+            skyline_pending_s: 0.0,
             flasher,
             satellites,
             shooting,
@@ -340,6 +243,7 @@ impl GpuPipelines {
             debug_overlay,
             debug_instance_buf: Vec::with_capacity(128),
             comp_bg_skyline,
+            timer: None,
         }
     }
 
@@ -355,7 +259,27 @@ impl GpuPipelines {
         self.format
     }
 
-    /// Reallocate all layer textures at the new resolution. The caller is
+    /// Record GPU time per render pass from now on, if the device was
+    /// created with `Features::TIMESTAMP_QUERY`. Returns whether it is on.
+    pub fn enable_pass_timing(&mut self) -> bool {
+        self.timer = PassTimer::new(&self.device, &self.queue);
+        self.timer.is_some()
+    }
+
+    /// Wait for the last frame's pass timings and add them to the totals.
+    /// No-op unless `enable_pass_timing` succeeded.
+    pub fn collect_pass_timing(&mut self) {
+        if let Some(t) = self.timer.as_mut() {
+            t.collect(&self.device);
+        }
+    }
+
+    /// Mean GPU time per pass so far, formatted for stdout.
+    pub fn pass_timing_report(&self) -> Option<String> {
+        self.timer.as_ref().map(PassTimer::report)
+    }
+
+    /// Reallocate the skyline texture at the new resolution. The caller is
     /// responsible for any surface/swapchain reconfiguration that lives
     /// outside this struct (the windowed shell does this in `WindowedGpu`).
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -374,39 +298,14 @@ impl GpuPipelines {
         self.comp_bg_skyline = self
             .composite
             .create_bind_group_for_view(&self.device, &self.skyline_view);
+        self.skyline_pending.clear();
+        self.skyline_pending_s = 0.0;
 
-        if let Some(layer) = self.satellites.as_mut() {
-            layer.resize(
-                &self.device,
-                &self.queue,
-                self.format,
-                width,
-                height,
-                "satellites",
-                &self.composite,
-            );
-        }
-        if let Some(layer) = self.shooting.as_mut() {
-            layer.resize(
-                &self.device,
-                &self.queue,
-                self.format,
-                width,
-                height,
-                "shooting",
-                &self.composite,
-            );
-        }
-        if let Some(layer) = self.flasher.as_mut() {
-            layer.resize(
-                &self.device,
-                &self.queue,
-                self.format,
-                width,
-                height,
-                "flasher",
-                &self.composite,
-            );
+        for layer in [&mut self.satellites, &mut self.shooting, &mut self.flasher]
+            .into_iter()
+            .flatten()
+        {
+            layer.resize(&self.queue, width, height);
         }
         if let Some(m) = self.moon.as_mut() {
             m.resize(&self.device, &self.queue, width);
@@ -419,42 +318,47 @@ impl GpuPipelines {
         }
     }
 
-    /// Encode the full 6-pass per-frame sequence into the caller's target
-    /// texture view and submit. The view must be in `format()` and at
-    /// least `(width, height)` in size; the caller owns acquiring it
-    /// (swapchain `get_current_texture` for windowed, render-attachment
-    /// alloc for offscreen) and presenting/reading it back afterward.
+    /// Encode the frame into the caller's target texture view and submit.
+    /// The view must be in `format()` and at least `(width, height)` in
+    /// size; the caller owns acquiring it (swapchain `get_current_texture`
+    /// for windowed, render-attachment alloc for offscreen) and
+    /// presenting/reading it back afterward.
     pub fn render_to_view(
         &mut self,
         target_view: &wgpu::TextureView,
         frame_output: FrameOutput<'_>,
     ) {
+        // ---- Skyline batching. A wipe discards sprites batched before it
+        // (they belonged to the cycle being wiped, as before), then this
+        // frame's sprites start the new cycle.
+        if frame_output.clear_skyline {
+            self.skyline_pending.clear();
+        }
+        self.skyline_pending
+            .extend_from_slice(frame_output.skyline_sprites);
+        self.skyline_pending_s += frame_output.dt;
+        let flush_skyline = frame_output.clear_skyline
+            || (!self.skyline_pending.is_empty()
+                && self.skyline_pending_s >= SKYLINE_FLUSH_INTERVAL_S);
+
         // Stage all sprite uploads up front. set_instances writes the buffer
         // via queue.write_buffer (FIFO), so doing them before encoding any
         // render passes guarantees each pipeline sees its own data.
-        self.skyline_sprites
-            .set_instances(&self.device, &self.queue, frame_output.skyline_sprites);
+        if flush_skyline {
+            self.skyline_sprites
+                .set_instances(&self.device, &self.queue, &self.skyline_pending);
+        }
 
-        // Decay-layer renderer ↔ frame_output layer presence is paired at
-        // init time (same enabled flag drives both), so as_mut().zip(...)
-        // either yields Some-pair or skips the whole pass cleanly.
-        if let (Some(layer), Some(frame)) =
-            (self.satellites.as_mut(), frame_output.satellites.as_ref())
-        {
-            layer
-                .sprites
-                .set_instances(&self.device, &self.queue, frame.sprites);
-        }
-        if let (Some(layer), Some(frame)) = (self.shooting.as_mut(), frame_output.shooting.as_ref())
-        {
-            layer
-                .sprites
-                .set_instances(&self.device, &self.queue, frame.sprites);
-        }
-        if let (Some(layer), Some(frame)) = (self.flasher.as_mut(), frame_output.flasher.as_ref()) {
-            layer
-                .sprites
-                .set_instances(&self.device, &self.queue, frame.sprites);
+        // Trail renderer ↔ frame_output layer presence is paired at init
+        // time (same enabled flag drives both).
+        for (layer, frame) in [
+            (self.flasher.as_mut(), frame_output.flasher.as_ref()),
+            (self.satellites.as_mut(), frame_output.satellites.as_ref()),
+            (self.shooting.as_mut(), frame_output.shooting.as_ref()),
+        ] {
+            if let (Some(layer), Some(frame)) = (layer, frame) {
+                layer.stage(&self.device, &self.queue, frame);
+            }
         }
 
         if let Some(r) = self.planet_moons.as_mut() {
@@ -493,29 +397,17 @@ impl GpuPipelines {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("starry-rs frame encoder"),
             });
-
-        // ---- 1-3: Decay passes (run-then-swap so active_view() returns the
-        //          freshly faded texture, ready for the matching sprite pass).
-        if let (Some(layer), Some(frame)) =
-            (self.satellites.as_mut(), frame_output.satellites.as_ref())
-        {
-            run_decay_layer(layer, &self.queue, &mut encoder, frame);
-        }
-        if let (Some(layer), Some(frame)) = (self.shooting.as_mut(), frame_output.shooting.as_ref())
-        {
-            run_decay_layer(layer, &self.queue, &mut encoder, frame);
-        }
-        if let (Some(layer), Some(frame)) = (self.flasher.as_mut(), frame_output.flasher.as_ref()) {
-            run_decay_layer(layer, &self.queue, &mut encoder, frame);
+        if let Some(t) = self.timer.as_mut() {
+            t.begin_frame();
         }
 
-        // ---- 4: Skyline sprite pass (persist-and-wipe).
-        let skyline_load = if frame_output.clear_skyline {
-            wgpu::LoadOp::Clear(LAYER_WIPE_COLOR)
-        } else {
-            wgpu::LoadOp::Load
-        };
-        {
+        // ---- 1: Skyline sprite pass (persist-and-wipe), flush frames only.
+        if flush_skyline {
+            let skyline_load = if frame_output.clear_skyline {
+                wgpu::LoadOp::Clear(LAYER_WIPE_COLOR)
+            } else {
+                wgpu::LoadOp::Load
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("skyline sprite pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -527,89 +419,24 @@ impl GpuPipelines {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self
+                    .timer
+                    .as_mut()
+                    .and_then(|t| t.slot("skyline sprite pass")),
                 ..Default::default()
             });
             self.skyline_sprites.draw(&mut pass);
+            drop(pass);
+            self.skyline_pending.clear();
+            self.skyline_pending_s = 0.0;
         }
 
-        // ---- 5: Satellites sprite pass (additive on top of decayed result).
-        if let Some(layer) = self.satellites.as_ref() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("satellites sprite pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: layer.active_view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        // Load: preserve the just-decayed contents so new
-                        // sprites blend additively onto the residual trail.
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            layer.sprites.draw(&mut pass);
-        }
-
-        // ---- 6: Shooting sprite pass (same shape as satellites).
-        if let Some(layer) = self.shooting.as_ref() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shooting sprite pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: layer.active_view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            layer.sprites.draw(&mut pass);
-        }
-
-        // ---- 7: Flasher sprite pass (Over on top of decayed result; empty
-        //          sprite buffer during OFF frames leaves the fading disc alone).
-        if let Some(layer) = self.flasher.as_ref() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("flasher sprite pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: layer.active_view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            layer.sprites.draw(&mut pass);
-        }
-
-        // ---- 8: Composite all enabled layers onto the target view.
-        // Layer order [skyline, flasher, satellites, shooting] is the back-to-front
-        // Z-order matching Swift's pass order in StarryMetalRenderer.swift.
-        // Stack-allocated array — no heap allocation, no create_bind_group.
-        let mut comp_bgs: [&wgpu::BindGroup; 4] = [&self.comp_bg_skyline; 4];
-        let mut n = 1usize;
-        if let Some(l) = self.flasher.as_ref() {
-            comp_bgs[n] = l.active_comp_bg();
-            n += 1;
-        }
-        if let Some(l) = self.satellites.as_ref() {
-            comp_bgs[n] = l.active_comp_bg();
-            n += 1;
-        }
-        if let Some(l) = self.shooting.as_ref() {
-            comp_bgs[n] = l.active_comp_bg();
-            n += 1;
-        }
+        // ---- 2: Final pass. Z-order matches Swift's StarryMetalRenderer:
+        // skyline, flasher, satellites, shooting, planets, planet-moons,
+        // moon, then the debug overlay on top.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("composite -> target"),
+                label: Some("final pass -> target"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target_view,
                     resolve_target: None,
@@ -619,9 +446,17 @@ impl GpuPipelines {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self.timer.as_mut().and_then(|t| t.slot("final pass")),
                 ..Default::default()
             });
-            self.composite.draw_all(&mut pass, &comp_bgs[..n]);
+            self.composite.draw_all(&mut pass, &[&self.comp_bg_skyline]);
+
+            for layer in [&self.flasher, &self.satellites, &self.shooting]
+                .into_iter()
+                .flatten()
+            {
+                layer.draw(&mut pass);
+            }
 
             if let Some(pr) = self.planets.as_ref()
                 && !frame_output.planets.is_empty()
@@ -661,30 +496,11 @@ impl GpuPipelines {
             }
         }
 
+        if let Some(t) = self.timer.as_ref() {
+            t.end_frame(&mut encoder);
+        }
         self.queue.submit(std::iter::once(encoder.finish()));
     }
-}
-
-/// Encode one decay layer's "fade then promote" half-step: run the decay
-/// shader from the active texture into the scratch, then swap so the
-/// caller's subsequent sprite pass targets the freshly-faded result.
-/// Sprite encoding is *not* done here — the caller owns the render-pass
-/// encoding so it can co-locate all decay passes (encoded first, while
-/// no other passes are alive) with all sprite passes (encoded after).
-fn run_decay_layer(
-    layer: &mut DecayLayer,
-    queue: &wgpu::Queue,
-    encoder: &mut wgpu::CommandEncoder,
-    frame: &LayerFrame<'_>,
-) {
-    layer.decay.apply(
-        queue,
-        encoder,
-        layer.active_is_a,
-        layer.scratch_view(),
-        frame.keep_factor,
-    );
-    layer.swap();
 }
 
 fn create_layer_target(
@@ -739,6 +555,16 @@ pub async fn request_device(
     adapter: &wgpu::Adapter,
     label: &str,
 ) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    request_device_with_features(adapter, label, wgpu::Features::empty()).await
+}
+
+/// [`request_device`], plus whichever of `optional_features` the adapter
+/// supports (the bench asks for `TIMESTAMP_QUERY` this way).
+pub async fn request_device_with_features(
+    adapter: &wgpu::Adapter,
+    label: &str,
+    optional_features: wgpu::Features,
+) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
     let info = adapter.get_info();
     log::info!(
         "wgpu adapter: {} (backend={:?}, type={:?})",
@@ -749,7 +575,7 @@ pub async fn request_device(
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(label),
-            required_features: wgpu::Features::empty(),
+            required_features: adapter.features() & optional_features,
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         })

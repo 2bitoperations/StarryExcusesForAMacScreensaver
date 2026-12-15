@@ -12,8 +12,8 @@
 //!  - **Headless.** Runs in CI / over SSH / in sandboxed shells where
 //!    `look_at` and `screencapture` are blocked.
 //!  - **Real pipelines.** Uses `GpuPipelines::render_to_view` — the same
-//!    code path the windowed shell drives, including all 8 render passes,
-//!    decay ping-pong, and the composite. Unlike `headless.rs` (which has
+//!    code path the windowed shell drives, including skyline batching,
+//!    the trail layers, and the final pass. Unlike `headless.rs` (which has
 //!    its own ad-hoc per-pass orchestration optimised for the single-frame
 //!    PNG-dump case), bench measures what the actual app does.
 //!  - **No surface.** Bypassing the surface means the bench is not
@@ -97,7 +97,15 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
     let adapter =
         crate::gpu::request_adapter(&instance, wgpu::PowerPreference::HighPerformance, None)
             .await?;
-    let (device, queue) = crate::gpu::request_device(&adapter, "starry-rs bench device").await?;
+    // TIMESTAMP_QUERY (when the adapter has it) gives a per-pass GPU-time
+    // breakdown, which wall-clock deltas can't: they're dominated by
+    // submit/poll latency and GPU clock ramping.
+    let (device, queue) = crate::gpu::request_device_with_features(
+        &adapter,
+        "starry-rs bench device",
+        wgpu::Features::TIMESTAMP_QUERY,
+    )
+    .await?;
 
     // Single offscreen render target reused across every frame. No readback
     // (bench doesn't care about pixels, only timings), so just
@@ -144,6 +152,7 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
     // want — both CPU fixes (planet trig cache, scratch reuse) and GPU
     // fixes (bind-group caching, render bundles) should both move this
     // number.
+    let timing = pipelines.enable_pass_timing();
     let mut durations: Vec<Duration> = Vec::with_capacity(frames as usize);
     let cpu_before = sample_process_cpu_seconds();
     let wall_before = Instant::now();
@@ -161,6 +170,11 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
             .device()
             .poll(wgpu::PollType::wait_indefinitely())?;
         durations.push(start.elapsed());
+        // Outside the timed region: reading timestamps back adds a map+poll.
+        pipelines.collect_pass_timing();
+    }
+    if !timing {
+        log::info!("bench: adapter lacks TIMESTAMP_QUERY; no per-pass GPU times");
     }
 
     let wall_after = Instant::now();
@@ -224,6 +238,9 @@ async fn run_bench_async(config: &Config) -> Result<(), Box<dyn Error>> {
         "  totals:        wall={:.3}s  cpu={:.3}s  cpu/frame={:.1} µs",
         wall_secs, cpu_secs, cpu_per_frame_us
     );
+    if let Some(report) = pipelines.pass_timing_report() {
+        print!("{report}");
+    }
     println!();
 
     // ---- Append to bench-results.md ----

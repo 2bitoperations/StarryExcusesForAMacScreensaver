@@ -43,17 +43,16 @@ historical engineering scratchpad from the port.
 - **GPU**:
   - `gpu.rs` holds `GpuPipelines`, which renders a `FrameOutput` into any `TextureView`. It also has `request_adapter` / `request_device`, the one place a device is created.
   - `surface.rs` holds `SurfaceRenderer`: surface config (sRGB, Fifo, Opaque) + resize + acquire/present. Used by the winit shell and the macOS saver.
-  - Per-layer renderers: `sprite.rs`, `decay.rs`, `composite.rs`, `moon_renderer.rs`, `planet_renderer.rs`, `debug_overlay.rs` + `font.rs`. Each `.wgsl` sits next to its `.rs`.
+  - Per-layer renderers: `sprite.rs`, `trail.rs`, `composite.rs`, `moon_renderer.rs`, `planet_renderer.rs`, `debug_overlay.rs` + `font.rs`. Each `.wgsl` sits next to its `.rs`.
 - **Modes**: `headless.rs` (`--dump-png`), `bench.rs` (`--bench-frames`).
 - **Config**: `config.rs` is the clap `Config`, the single schema. `toml_config.rs` reads config files.
 - **Misc**: `cpu_sample.rs` provides per-OS process CPU for the debug overlay.
 
 Render order per frame:
-1. Decay passes for satellites, shooting stars and the flasher (ping-pong textures).
-2. Sprite passes for skyline (persist-and-wipe), satellites, shooting stars and flasher.
-3. One composite pass. It blends the layers in order, then draws planets, planet-moons, the moon, and the debug overlay.
+1. Skyline sprite pass into the persistent skyline texture. New sprites are batched and written every 0.1 s (or on a wipe), not every frame.
+2. One final pass: clear, composite the skyline texture, then draw the flasher, satellites and shooting stars straight from their CPU-side sprite histories (`trail.rs`), then planets, planet-moons, the moon, and the debug overlay.
 
-Composite bind groups are pre-built per layer texture and rebuilt on resize.
+**Fullscreen passes are the cost.** Apple GPUs are tile-based: any pass that loads a full-screen attachment reads and writes all of it (~80 MB at 6K), whatever it draws. The old design (decay ping-pong textures for the three trail layers) spent ~9 ms of GPU per frame at 6016x3384; the current one spends ~1 ms. Don't add fullscreen passes or layer textures for sparse content. `--bench-frames` prints per-pass GPU time (timestamp queries) to check.
 
 ## Conventions
 

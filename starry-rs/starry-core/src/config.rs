@@ -611,7 +611,7 @@ pub struct Config {
     /// rendered via the real `GpuPipelines::render_to_view` path
     /// (same code as the windowed renderer; NOT the headless
     /// single-frame ad-hoc path), so per-frame stats reflect the
-    /// real hot loop including ping-pong decay. Times each frame
+    /// real hot loop. Times each frame
     /// with `Instant::now()` deltas; reports mean / p50 / p95 / p99
     /// / max in µs plus total wall + CPU seconds. Also appends one
     /// row to `starry-rs/bench-results.md`. Recommended: `600`

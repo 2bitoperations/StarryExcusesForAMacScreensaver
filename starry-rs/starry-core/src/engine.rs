@@ -129,6 +129,8 @@ impl DebugSmoothers {
 /// flasher, satellites, and shooting are `Option`-wrapped decay-in-place
 /// layers (presence ⇔ the layer's `*_enabled` / non-zero-period config flag).
 pub struct FrameOutput<'a> {
+    /// Simulated seconds this frame advanced (after clamping).
+    pub dt: f64,
     pub skyline_sprites: &'a [SpriteInstance],
     pub clear_skyline: bool,
     /// Flasher (warning beacon on the tallest building) sprites for this
@@ -535,6 +537,7 @@ impl Engine {
             build_info_text: BUILD_COMMIT,
         });
         FrameOutput {
+            dt,
             skyline_sprites,
             clear_skyline,
             flasher,
