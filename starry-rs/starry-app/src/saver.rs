@@ -116,6 +116,7 @@ const CONFIG_TEMPLATE: &str = r#"# Starry Night screensaver settings.
 # moon_diameter_percent = 0.073   # fraction of screen width
 # planets_enabled = true
 # planet_moons_enabled = true
+# max_fps = 60                   # lower (e.g. 30) to cut GPU load
 # debug_overlay_enabled = false
 "#;
 

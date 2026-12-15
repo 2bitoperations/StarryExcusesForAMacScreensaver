@@ -56,7 +56,11 @@ final class StarryConfigPanel: NSObject {
         static let saturnSize         = 0.01349;  static let uranusSize      = 0.00584
         static let neptuneSize        = 0.00566;  static let plutoSize       = 0.000272
         static let debugOverlay       = false;  static let debugMoon         = false
+        static let maxFps             = 60
     }
+
+    // Choices offered by the frame-rate popup, highest first.
+    private static let fpsChoices = [60, 30, 20, 15]
 
     // Radius ratios relative to Jupiter (for "Locked to Jupiter scale" mode)
     private enum JupiterRatio {
@@ -75,6 +79,7 @@ final class StarryConfigPanel: NSObject {
     private let clearLabel        = NSTextField()
     private let buildingHtSlider  = NSSlider()
     private let buildingHtLabel   = NSTextField()
+    private let fpsPopup          = NSPopUpButton()
 
     // MARK: - Effects controls
     private let shootEnabledBox   = NSButton(checkboxWithTitle: "Enabled", target: nil, action: nil)
@@ -250,12 +255,22 @@ final class StarryConfigPanel: NSObject {
         configureSlider(lightsSlider,     min: 0, max: 1,    target: self, action: #selector(skyChanged))
         configureSlider(clearSlider,      min: 1, max: 3600, target: self, action: #selector(skyChanged))
         configureSlider(buildingHtSlider, min: 0, max: 1,    target: self, action: #selector(skyChanged))
+        fpsPopup.addItems(withTitles: Self.fpsChoices.map { "\($0) fps" })
+        fpsPopup.target = self
+        fpsPopup.action = #selector(skyChanged)
 
         let g = makeGrid()
         addRow(g, "Star density",        starsSlider,      starsLabel)
         addRow(g, "Building lights",     lightsSlider,     lightsLabel)
         addRow(g, "Clear interval (s)",  clearSlider,      clearLabel)
         addRow(g, "Max building height", buildingHtSlider, buildingHtLabel)
+        addRow(g, "Frame rate",          fpsPopup,         nil)
+        let fpsHint = NSTextField(wrappingLabelWithString:
+            "Lower frame rates use much less GPU. 30 fps still looks smooth.")
+        fpsHint.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        fpsHint.textColor = .secondaryLabelColor
+        fpsHint.translatesAutoresizingMaskIntoConstraints = false
+        g.addRow(with: [NSView(), fpsHint])
         addRestoreButton(g, action: #selector(restoreSkyDefaults))
         return sealGrid(g)
     }
@@ -491,6 +506,7 @@ final class StarryConfigPanel: NSObject {
         lightsSlider.doubleValue     = dm.lightsFraction
         clearSlider.doubleValue      = dm.clearIntervalS
         buildingHtSlider.doubleValue = dm.buildingHeightPctMax
+        selectFps(dm.maxFps)
 
         shootEnabledBox.state = dm.shootingStarsEnabled ? .on : .off
         shootAvgSlider.doubleValue = dm.shootingStarsAvgSeconds
@@ -552,6 +568,7 @@ final class StarryConfigPanel: NSObject {
         dm.lightsFraction           = lightsSlider.doubleValue
         dm.clearIntervalS           = clearSlider.doubleValue
         dm.buildingHeightPctMax     = buildingHtSlider.doubleValue
+        dm.maxFps                   = selectedFps
         dm.shootingStarsEnabled     = shootEnabledBox.state == .on
         dm.shootingStarsAvgSeconds  = shootAvgSlider.doubleValue
         dm.satellitesEnabled        = satEnabledBox.state == .on
@@ -586,6 +603,19 @@ final class StarryConfigPanel: NSObject {
 
         dm.debugOverlayEnabled = debugOverlayBox.state == .on
         dm.debugMoonColors     = debugMoonBox.state == .on
+    }
+
+    // MARK: - Frame rate popup
+
+    private var selectedFps: Int {
+        Self.fpsChoices[safe: fpsPopup.indexOfSelectedItem] ?? Defaults.maxFps
+    }
+
+    /// Selects the highest choice not above `fps`, so a hand-set value
+    /// (e.g. 45 via `defaults write`) rounds down rather than up.
+    private func selectFps(_ fps: Int) {
+        let idx = Self.fpsChoices.firstIndex { $0 <= fps } ?? (Self.fpsChoices.count - 1)
+        fpsPopup.selectItem(at: idx)
     }
 
     // MARK: - Value label refresh
@@ -656,6 +686,7 @@ final class StarryConfigPanel: NSObject {
         lightsSlider.doubleValue     = Defaults.lightsFraction
         clearSlider.doubleValue      = Defaults.clearIntervalS
         buildingHtSlider.doubleValue = Defaults.buildingHtMax
+        selectFps(Defaults.maxFps)
         refreshValueLabels(); saveToDefaults(); scheduleLiveUpdate()
     }
 
@@ -741,16 +772,24 @@ final class StarryConfigPanel: NSObject {
                 name: NSView.frameDidChangeNotification,
                 object: pv
             )
-            // Add to both .common and .eventTracking so the timer fires
-            // during live resize (NSEventTrackingRunLoopMode is not in .common
-            // by default on macOS).
-            let t = Timer(timeInterval: 1.0 / 60.0, target: self,
-                          selector: #selector(self.previewTick),
-                          userInfo: nil, repeats: true)
-            RunLoop.main.add(t, forMode: .common)
-            RunLoop.main.add(t, forMode: .eventTracking)
-            self.previewTimer = t
+            self.restartPreviewTimer()
         }
+    }
+
+    /// (Re)creates the preview timer at the selected frame rate. Added to
+    /// both .common and .eventTracking so it fires during live resize
+    /// (NSEventTrackingRunLoopMode is not in .common by default on macOS).
+    private func restartPreviewTimer() {
+        guard previewMetalLayer != nil else { return }
+        let interval = 1.0 / Double(selectedFps)
+        if let t = previewTimer, abs(t.timeInterval - interval) < 1e-9 { return }
+        previewTimer?.invalidate()
+        let t = Timer(timeInterval: interval, target: self,
+                      selector: #selector(previewTick),
+                      userInfo: nil, repeats: true)
+        RunLoop.main.add(t, forMode: .common)
+        RunLoop.main.add(t, forMode: .eventTracking)
+        previewTimer = t
     }
 
     private func stopPreview() {
@@ -800,6 +839,7 @@ final class StarryConfigPanel: NSObject {
                 Unmanaged.passUnretained(mLayer).toOpaque(), w, h, ptr
             )
         }
+        restartPreviewTimer()
     }
 
     @objc private func previewTick() {
@@ -820,6 +860,7 @@ final class StarryConfigPanel: NSObject {
         f("lights_fraction",            lightsSlider.doubleValue)
         f("clear_interval_s",           clearSlider.doubleValue)
         f("building_height_pct_max",    buildingHtSlider.doubleValue)
+        i("max_fps",                    selectedFps)
         b("shooting_stars_enabled",     shootEnabledBox.state == .on)
         f("shooting_stars_avg_seconds", shootAvgSlider.doubleValue)
         b("satellites_enabled",         satEnabledBox.state == .on)

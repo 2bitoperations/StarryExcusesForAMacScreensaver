@@ -210,6 +210,15 @@ final class RustDefaultsManager {
         set { set("planet_sizing_mode", max(0, min(1, newValue))) }
     }
 
+    // MARK: - Performance
+
+    // Frame-rate cap (fps). Applied by StarrySaverView to its animation
+    // timer; also emitted as `max_fps` so the TOML stays a full snapshot.
+    var maxFps: Int {
+        get { i("max_fps", default: 60, lo: 1, hi: 240) }
+        set { set("max_fps", max(1, min(240, newValue))) }
+    }
+
     // MARK: - Debug
 
     var debugOverlayEnabled: Bool {
@@ -264,6 +273,7 @@ final class RustDefaultsManager {
         f("uranus_size",               uranusSize)
         f("neptune_size",              neptuneSize)
         f("pluto_size",                plutoSize)
+        i("max_fps",                   maxFps)
         b("debug_overlay_enabled",     debugOverlayEnabled)
         b("debug_moon_colors",         debugMoonColors)
 

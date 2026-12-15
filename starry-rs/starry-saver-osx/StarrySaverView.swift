@@ -64,6 +64,28 @@ class StarrySaverView: ScreenSaverView {
         return pinsSeed ? base : base + "\nseed = \(sessionSeed)\n"
     }
 
+    /// Seconds between frames while visible, from the `max_fps` option.
+    private var frameInterval: TimeInterval = 1.0 / 60.0
+    /// True while animateOneFrame has dropped to 1 Hz because we're invisible.
+    private var throttledWhileInvisible = false
+
+    /// Reads `max_fps` from the options TOML and applies it to the timer.
+    private func applyFrameRate(fromTOML toml: String) {
+        var fps = 60.0
+        for line in toml.split(separator: "\n") {
+            let parts = line.split(separator: "=", maxSplits: 1)
+            if parts.count == 2,
+               parts[0].trimmingCharacters(in: .whitespaces) == "max_fps",
+               let v = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+               v >= 1, v <= 240 {
+                fps = v
+            }
+        }
+        frameInterval = 1.0 / fps
+        if !throttledWhileInvisible { animationTimeInterval = frameInterval }
+        log.info("frame rate cap \(fps) fps")
+    }
+
     // MARK: - Visibility state (ported from StarryExcuseForAView.swift)
 
     private var stoppedRunning = false
@@ -144,6 +166,7 @@ class StarrySaverView: ScreenSaverView {
         let wPx = UInt32(max(bounds.width  * scale, 1))
         let hPx = UInt32(max(bounds.height * scale, 1))
         let toml = optionsTOML()
+        applyFrameRate(fromTOML: toml)
         log.info("starry_create_with_toml \(wPx)×\(hPx) px @ \(scale)x scale (\(toml.utf8.count) toml bytes)")
         renderHandle = toml.withCString { ptr in
             starry_create_with_toml(
@@ -239,12 +262,18 @@ class StarrySaverView: ScreenSaverView {
         guard shouldRenderCurrentFrame() else {
             // Drop to 1 Hz while invisible so the idle WallpaperAgent background
             // instance doesn't burn CPU on 60 empty wakeups per second.
-            if animationTimeInterval < 0.5 { animationTimeInterval = 1.0 }
+            if !throttledWhileInvisible {
+                throttledWhileInvisible = true
+                animationTimeInterval = 1.0
+            }
             return
         }
 
-        // Restore full rate the moment we're visible again.
-        if animationTimeInterval > 1.0 / 55.0 { animationTimeInterval = 1.0 / 60.0 }
+        // Restore the configured rate the moment we're visible again.
+        if throttledWhileInvisible {
+            throttledWhileInvisible = false
+            animationTimeInterval = frameInterval
+        }
 
         if resourcesReleasedWhileInvisible {
             recreateResources()
@@ -440,6 +469,7 @@ class StarrySaverView: ScreenSaverView {
         let wPx = UInt32(max(bounds.width  * scale, 1))
         let hPx = UInt32(max(bounds.height * scale, 1))
         log.info("reloadEngine \(wPx)×\(hPx) px (live config update)")
+        applyFrameRate(fromTOML: toml)
         renderHandle = optionsTOML(toml).withCString { ptr in
             starry_create_with_toml(
                 Unmanaged.passUnretained(mLayer).toOpaque(), wPx, hPx, ptr

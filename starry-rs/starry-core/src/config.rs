@@ -577,6 +577,18 @@ pub struct Config {
     #[arg(long, default_value_t = 1.0)]
     pub saturn_moon_scale: f64,
 
+    /// Frame-rate cap, in frames per second. Frames are never drawn
+    /// faster than the display refreshes, so this only matters below the
+    /// refresh rate. Lower values cut GPU load roughly in proportion:
+    /// on macOS most of the cost of a full-screen saver is the window
+    /// server compositing every frame, which no rendering change can
+    /// avoid. 30 still looks smooth for this scene; shooting stars are
+    /// the first thing to look steppy. The macOS saver applies this from
+    /// its options panel; the windowed app and the Windows `.scr` honor
+    /// it here. The GNOME lock-screen feed has its own fixed rate.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=240))]
+    pub max_fps: u32,
+
     // ---- Phase 6c: deterministic seed mode ----
     /// Source of wall-clock + dt for the windowed renderer. `realtime`
     /// (default) uses `SystemTime::now()` and Instant-derived dt with a

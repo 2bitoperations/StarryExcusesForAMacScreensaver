@@ -27,7 +27,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{PhysicalPosition, PhysicalSize},
     event::{ElementState, WindowEvent},
-    event_loop::ActiveEventLoop,
+    event_loop::{ActiveEventLoop, ControlFlow},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
 
@@ -75,6 +75,8 @@ pub struct App {
     gpu: Option<GpuContext>,
     started: bool,
     started_at: Option<Instant>,
+    /// When the next redraw is due under the `max_fps` cap.
+    next_frame_at: Option<Instant>,
 }
 
 impl App {
@@ -86,6 +88,7 @@ impl App {
             gpu: None,
             started: false,
             started_at: None,
+            next_frame_at: None,
         }
     }
 
@@ -258,7 +261,21 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Pace redraws to `max_fps`. Presentation is vsync'd (Fifo), so a
+        // cap at or above the refresh rate changes nothing; below it we
+        // sleep until the next frame is due instead of redrawing at once.
+        let period = Duration::from_secs_f64(1.0 / f64::from(self.config.max_fps));
+        let now = Instant::now();
+        let due = *self.next_frame_at.get_or_insert(now);
+        if now < due {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+            return;
+        }
+        // Step from the scheduled time so the average rate holds, but
+        // never schedule in the past after a stall (no catch-up bursts).
+        self.next_frame_at = Some((due + period).max(now));
+        event_loop.set_control_flow(ControlFlow::Wait);
         for view in self.views.values() {
             view.window.request_redraw();
         }
